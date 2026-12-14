@@ -1,0 +1,16 @@
+# Build & IDE outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+
+# Local runtime user configs & logs
+settings.json
+rhythm_profile.json
+*.log
+
+# OS metadata
+Thumbs.db
+.DS_Store
