@@ -13,15 +13,33 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
     public Color ToDrawingColor() => Color.FromArgb(255, R, G, B);
 }
 
-// vung quet man hinh theo toa do vat ly
-public readonly record struct GridRegion(int X, int Y, int Width, int Height);
+// kieu hinh dang vung chon man hinh
+public enum RegionShapeMode
+{
+    Rectangle,
+    Lasso,
+    Polygon
+}
+
+// vung quet man hinh theo toa do vat ly (ho tro da giac/lasso qua PolygonRel)
+public readonly record struct GridRegion(
+    int X,
+    int Y,
+    int Width,
+    int Height,
+    Point2i[]? PolygonRel = null,
+    RegionShapeMode Shape = RegionShapeMode.Rectangle)
+{
+    public bool HasPolygonMask => PolygonRel is { Length: >= 3 };
+}
 
 // che do sap xep duong di
 public enum PathMode
 {
     TileSerpentine,
     Serpentine,
-    NearestNeighbor2Opt
+    NearestNeighbor2Opt,
+    OrganicBranching
 }
 
 // cau hinh quet luoi va loc nhieu
@@ -65,6 +83,7 @@ public sealed class ClickConfig
     public PathMode PathMode { get; set; } = PathMode.TileSerpentine;
     public bool MouseHijackStop { get; set; } = true;
     public int MouseHijackThresholdPx { get; set; } = 65;
+    public bool AutoPickPaletteColor { get; set; } = true;
 }
 
 // ho so nhip tay cho che do lia chuot muot

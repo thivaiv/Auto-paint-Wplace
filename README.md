@@ -36,11 +36,14 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
   - [Core/GridAnalyzer.cs](Core/GridAnalyzer.cs): Thuật toán tách khối, ước lượng `pitch`, lọc dáng chấm, phân loại ô đã tô và chưa tô.
   - [Core/GridLattice.cs](Core/GridLattice.cs): Bộ khớp lưới subpixel 2D Gaussian khóa pha vùng rộng.
   - [Core/Models.cs](Core/Models.cs): Các kiểu dữ liệu cấu hình (`ScanOptions`, `ClickConfig`, `RhythmProfile`, `ScanResult`, ...).
-  - [Core/PathOptimizer.cs](Core/PathOptimizer.cs): Sắp xếp lộ trình click (Zic-zac theo cụm, Zic-zac toàn hàng Serpentine, Gần nhất + 2-opt).
+  - [Core/PathOptimizer.cs](Core/PathOptimizer.cs): Sắp xếp lộ trình click (Zic-zac theo cụm, Zic-zac toàn hàng Serpentine, Gần nhất + 2-opt, và Nhánh liền kề tự nhiên Branch + Tô bù).
+  - [Core/RegionGeometry.cs](Core/RegionGeometry.cs): Hỗ trợ chọn vùng Chữ nhật, Khoanh tự do (Lasso) và Đa giác (Polygon) lọc tâm sau khi tách khối giữ nguyên độ chuẩn lưới.
   - [Core/ScreenCapture.cs](Core/ScreenCapture.cs): Chụp màn hình và lấy màu pixel tốc độ cao qua Win32 `BitBlt`.
   - [Core/SelfTest.cs](Core/SelfTest.cs): Bộ 38 test tự động kiểm tra thuật toán và các ca thực tế.
   - [Core/Win32Native.cs](Core/Win32Native.cs): Các hàm Win32 P/Invoke (`SendInput`, `BitBlt`, `RegisterHotKey`, `DwmFlush`, `timeBeginPeriod`).
   - [Core/WplacePalette.cs](Core/WplacePalette.cs): Bảng 63 màu đặc chính thức của Wplace và bộ lọc Voronoi tự động né màu gần.
+  - [Core/PaletteBarDetector.cs](Core/PaletteBarDetector.cs): Tự động tìm bảng 63 màu đang mở trên trình duyệt (hỗ trợ cả 2×32 chuẩn lẫn tự do khi menu xuống dòng 4×16, 3×22 hoặc lọc màu) và click chọn đúng màu trước khi chấm.
+  - Tự động **Tự tô đa màu**: 1 click quét toàn bộ các màu còn sót trong vùng, tự pick từng màu trên menu và tô tuần tự theo nhịp Human + Live Verify + quét bù.
 - **UI/**:
   - [UI/MainForm.cs](UI/MainForm.cs): Giao diện điều khiển chính gồm 3 bước (Chọn vùng/màu, Quét lưới, Điều khiển chấm).
   - [UI/ColorBreakdownForm.cs](UI/ColorBreakdownForm.cs): Cửa sổ xếp hạng các màu còn sót ô chưa tô trong vùng.

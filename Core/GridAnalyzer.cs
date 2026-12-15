@@ -172,6 +172,24 @@ public static class GridAnalyzer
         int[] labels = new int[width * height];
         List<BlobInfo> blobs = ExtractBlobs4Conn(mask, distMap, labels, width, height, Math.Max(1, minBlobArea));
 
+        // neu khoanh vung phi chu nhat o dot mode, loc khoi co tam nam trong da giac sau khi da tach khoi nguyen ven
+        bool hasPoly = region.HasPolygonMask;
+        Point2i[]? poly = region.PolygonRel;
+        if (hasPoly && poly is not null && dotMode && blobs.Count > 0)
+        {
+            var filteredBlobs = new List<BlobInfo>(blobs.Count);
+            foreach (var b in blobs)
+            {
+                int bpx = mask[b.CentroidY * width + b.CentroidX] ? b.CentroidX : b.RepX;
+                int bpy = mask[b.CentroidY * width + b.CentroidX] ? b.CentroidY : b.RepY;
+                if (RegionGeometry.PointInPolygon(bpx, bpy, poly))
+                {
+                    filteredBlobs.Add(b);
+                }
+            }
+            blobs = filteredBlobs;
+        }
+
         if (blobs.Count == 0)
         {
             return new ScanResult
@@ -382,6 +400,12 @@ public static class GridAnalyzer
         float dedupeRadius = dotMode
             ? Math.Max(2f, Math.Min(smallDotSize * 1.1f, pitch * 0.45f))
             : Math.Max(1.5f, pitch * 0.45f);
+        if (hasPoly && poly is not null)
+        {
+            rawNeed.RemoveAll(p => !RegionGeometry.PointInPolygon(p.X, p.Y, poly));
+            rawSkipped.RemoveAll(p => !RegionGeometry.PointInPolygon(p.X, p.Y, poly));
+        }
+
         List<Point2i> needDeduped = DeduplicatePoints(rawNeed, dedupeRadius);
         List<Point2i> skippedDeduped = DeduplicatePoints(rawSkipped, dedupeRadius);
 
@@ -394,7 +418,10 @@ public static class GridAnalyzer
 
         int cols = Math.Max(1, (int)Math.Round(width / Math.Max(1f, pitch)));
         int rows = Math.Max(1, (int)Math.Round(height / Math.Max(1f, pitch)));
-        int totalEst = Math.Max(orderedNeed.Count + skippedDeduped.Count, cols * rows);
+        int estAreaCells = hasPoly && poly is not null
+            ? Math.Max(1, (int)Math.Round(RegionGeometry.ComputePolygonArea(poly) / Math.Max(1.0, pitch * pitch)))
+            : cols * rows;
+        int totalEst = Math.Max(orderedNeed.Count + skippedDeduped.Count, estAreaCells);
         double pct = totalEst > 0 ? Math.Min(100.0, orderedNeed.Count * 100.0 / totalEst) : 0.0;
 
         return new ScanResult

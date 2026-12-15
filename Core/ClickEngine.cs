@@ -27,25 +27,10 @@ public static class ClickEngine
             bool aborted = false;
             string? reason = null;
 
-            Point2i? lastPlacedCursor = null;
-            bool mouseHijacked = false;
-
             bool ShouldAbort() =>
                 ct.IsCancellationRequested ||
                 Win32Native.IsKeyDown(Win32Native.VK_ESCAPE) ||
                 Win32Native.IsKeyDown(Win32Native.VK_F8);
-
-            bool CheckAbortWithHijack(Point2i? expected)
-            {
-                if (ShouldAbort()) return true;
-                if (config.MouseHijackStop && expected is Point2i exp &&
-                    IsMouseHijacked(exp, Win32Native.GetCursorPosPoint(), config.MouseHijackThresholdPx))
-                {
-                    mouseHijacked = true;
-                    return true;
-                }
-                return false;
-            }
 
             // tang do phan giai timer windows len 1ms trong suot phien chay
             Win32Native.timeBeginPeriod(1);
@@ -121,158 +106,57 @@ public static class ClickEngine
 
                         if (aborted) break;
 
+                        if (pass == 0 && config.AutoPickPaletteColor)
+                        {
+                            var (pal, palDe) = WplacePalette.FindNearest(currentScan.TargetColor);
+                            if (palDe <= 6.0f)
+                            {
+                                onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
+                                    $"Đang tìm menu Paint để tự pick màu {pal.Name}..."));
+
+                                PaletteBarLayout? layout = PaletteBarDetector.DetectOnScreen(currentScan.Region);
+                                if (layout is null)
+                                {
+                                    aborted = true;
+                                    reason = "Không thấy bảng màu Wplace đang mở để tự pick màu! Hãy bấm nút Paint trên web rồi thử lại (hoặc tắt Tự pick màu).";
+                                    break;
+                                }
+
+                                if (!PickPaletteTile(layout, pal, config, profile, rng, ShouldAbort, out string? pickErr))
+                                {
+                                    aborted = true;
+                                    reason = pickErr;
+                                    break;
+                                }
+
+                                onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
+                                    $"Đã tự chọn {pal.Name} ({pal.Color.ToHex()}) trong menu Paint — bắt đầu chấm!"));
+                            }
+                        }
+
                         IReadOnlyList<RgbColor> targets = currentScan.TargetColors.Count > 0
                             ? currentScan.TargetColors
                             : [currentScan.TargetColor];
-                        IReadOnlyList<RgbColor> excludes = currentScan.ExcludeColors;
-                        double maxSafeJitter = Math.Min(Math.Max(0.0, currentScan.Pitch * 0.20), Math.Max(0.0, currentScan.DotSize * 0.35));
-                        float liveTol = currentScan.Tolerance <= 2f
-                            ? Math.Max(1.5f, currentScan.Tolerance + 1f)
-                            : Math.Max(currentScan.Tolerance + 8f, config.LiveVerifyTolerance);
-                        float strictRingTol = currentScan.Tolerance <= 0f ? 0.5f : currentScan.Tolerance;
-                        var (canLiveRingCheck, ringOff) = ComputeLiveRingConfig(currentScan.Pitch, currentScan.DotSize, currentScan.DotMode);
-                        int patchRadius = canLiveRingCheck ? Math.Max(1, ringOff) : 1;
-                        int patchSize = patchRadius * 2 + 1;
-                        int consecutiveMisses = 0;
                         var rhythm = new HumanRhythmController(config.HumanTier, rng);
-                        lastPlacedCursor = null;
 
-                        for (int i = 0; i < passTotal; i++)
+                        bool batchOk = ExecuteDotBatch(
+                            points, targets, currentScan.ExcludeColors,
+                            currentScan.Pitch, currentScan.DotSize, currentScan.Tolerance, currentScan.DotMode,
+                            config, profile, rhythm, rng, ShouldAbort,
+                            ref totalClickedOrSkipped, totalPlanned, ref skippedLive,
+                            ref lastUiTick, freqMs,
+                            (done, total, skip) => pass > 0
+                                ? $"Quét bù lượt {pass + 1}: {done}/{total} (Bỏ qua live: {skip}) — ESC / F8 để dừng"
+                                : null,
+                            onProgress,
+                            out string? batchAbortReason,
+                            isCleanupPass: pass > 0);
+
+                        if (!batchOk)
                         {
-                            if (CheckAbortWithHijack(lastPlacedCursor))
-                            {
-                                aborted = true;
-                                reason = mouseHijacked
-                                    ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
-                                    : "Đã dừng khẩn cấp (ESC / F8).";
-                                break;
-                            }
-
-                            Point2i target = points[i];
-
-                            // kiem tra live truoc khi click bang 1 lan chup patch duy nhat
-                            if (config.LiveVerify)
-                            {
-                                var (patchBmp, patchBgra, patchStride) = ScreenCapture.CaptureRegion(
-                                    new GridRegion(target.X - patchRadius, target.Y - patchRadius, patchSize, patchSize));
-                                float dE;
-                                bool alreadyPainted;
-                                using (patchBmp)
-                                {
-                                    (dE, alreadyPainted) = EvaluateLivePatch(
-                                        patchBgra, patchSize, patchStride,
-                                        ringOff, canLiveRingCheck, targets, strictRingTol, excludes);
-                                }
-
-                                if (alreadyPainted)
-                                {
-                                    skippedLive++;
-                                    totalClickedOrSkipped++;
-                                    consecutiveMisses = 0;
-                                    ReportIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, pass, onProgress);
-                                    continue;
-                                }
-
-                                if (dE > liveTol)
-                                {
-                                    consecutiveMisses++;
-                                    skippedLive++;
-                                    totalClickedOrSkipped++;
-                                    ReportIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, pass, onProgress);
-                                    if (consecutiveMisses >= 12)
-                                    {
-                                        aborted = true;
-                                        reason = "Phát hiện map bị lệch / đổi tab (12 ô liên tiếp sai màu) -> Tự dừng an toàn!";
-                                        break;
-                                    }
-                                    continue;
-                                }
-                                else
-                                {
-                                    consecutiveMisses = 0;
-                                }
-                            }
-
-                            bool clickOk;
-                            if (config.HumanMode)
-                            {
-                                clickOk = SmoothBezierClick(
-                                    target.X, target.Y, profile, rhythm.GlideMs,
-                                    config.HoldMs, config.PreClickSettleMs,
-                                    maxSafeJitter, rng, ShouldAbort,
-                                    config.MouseHijackStop, config.MouseHijackThresholdPx,
-                                    out bool bezierHijacked, out Point2i placedPos);
-                                lastPlacedCursor = placedPos;
-                                if (!clickOk)
-                                {
-                                    aborted = true;
-                                    reason = bezierHijacked
-                                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
-                                        : "Đã dừng khẩn cấp (ESC / F8).";
-                                    break;
-                                }
-
-                                double distToNext = 0.0;
-                                if (i + 1 < passTotal)
-                                {
-                                    Point2i nxt = points[i + 1];
-                                    double dxn = nxt.X - target.X;
-                                    double dyn = nxt.Y - target.Y;
-                                    distToNext = Math.Sqrt(dxn * dxn + dyn * dyn);
-                                }
-
-                                double waitMs = rhythm.NextWaitMs(config.DelayMs, distToNext, currentScan.Pitch, rng, out _);
-                                if (!Win32Native.PreciseWait(waitMs, () => CheckAbortWithHijack(lastPlacedCursor)))
-                                {
-                                    aborted = true;
-                                    reason = mouseHijacked
-                                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
-                                        : "Đã dừng khẩn cấp (ESC / F8).";
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                int cx = target.X;
-                                int cy = target.Y;
-                                int hold = config.HoldMs;
-                                int settle = config.PreClickSettleMs;
-                                double delay = config.DelayMs;
-
-                                if (config.RandomizeClassic)
-                                {
-                                    if (maxSafeJitter >= 1.0)
-                                    {
-                                        int j = Math.Min(1, (int)Math.Floor(maxSafeJitter));
-                                        cx += rng.Next(-j, j + 1);
-                                        cy += rng.Next(-j, j + 1);
-                                    }
-                                    hold = Math.Clamp((int)Math.Round(NextGaussian(rng, config.HoldMs, Math.Max(2.0, config.HoldMs * 0.22))), 8, 180);
-                                    settle = Math.Max(3, config.PreClickSettleMs + rng.Next(-2, 3));
-                                    delay = Math.Clamp(NextGaussian(rng, config.DelayMs, Math.Max(4.0, config.DelayMs * 0.25)), 4.0, 5000.0);
-                                }
-
-                                clickOk = Win32Native.MoveAndClick(cx, cy, settle, hold, ShouldAbort);
-                                lastPlacedCursor = new Point2i(cx, cy);
-                                if (!clickOk)
-                                {
-                                    aborted = true;
-                                    reason = "Đã dừng khẩn cấp (ESC / F8).";
-                                    break;
-                                }
-
-                                if (!Win32Native.PreciseWait(delay, () => CheckAbortWithHijack(lastPlacedCursor)))
-                                {
-                                    aborted = true;
-                                    reason = mouseHijacked
-                                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
-                                        : "Đã dừng khẩn cấp (ESC / F8).";
-                                    break;
-                                }
-                            }
-
-                            totalClickedOrSkipped++;
-                            ReportIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, pass, onProgress);
+                            aborted = true;
+                            reason = batchAbortReason;
+                            break;
                         }
 
                         if (aborted || pass >= maxPasses || rescanFn is null)
@@ -347,6 +231,593 @@ public static class ClickEngine
 
         thread.Start();
         return tcs.Task;
+    }
+
+    // tu dong quet toan bo mau con sot trong vung, pick tung mau tren menu paint va to lan luot
+    public static Task RunMultiColorAsync(
+        GridRegion region,
+        ScanOptions scanOpts,
+        ClickConfig config,
+        RhythmProfile profile,
+        CancellationToken ct,
+        Action<ClickProgressInfo> onProgress,
+        Action<ClickFinishedInfo> onFinished,
+        Func<ScanOptions, List<PaletteScanTask>>? captureTasksFn = null)
+    {
+        var tcs = new TaskCompletionSource();
+        var thread = new Thread(() =>
+        {
+            int totalClickedOrSkipped = 0;
+            int totalPlanned = 0;
+            int skippedLive = 0;
+            int skippedColors = 0;
+            bool aborted = false;
+            string? reason = null;
+
+            bool ShouldAbort() =>
+                ct.IsCancellationRequested ||
+                Win32Native.IsKeyDown(Win32Native.VK_ESCAPE) ||
+                Win32Native.IsKeyDown(Win32Native.VK_F8);
+
+            Win32Native.timeBeginPeriod(1);
+            try
+            {
+                int maxPasses = Math.Clamp(config.AutoRescanPasses, 0, 3);
+                var rng = new Random();
+                long lastUiTick = Stopwatch.GetTimestamp();
+                double freqMs = Stopwatch.Frequency / 1000.0;
+                int prevPassDots = int.MaxValue;
+                float? lockedMultiPitch = scanOpts.ManualPitch;
+
+                if (config.PrepDelayMs > 0)
+                {
+                    int steps = Math.Max(1, config.PrepDelayMs / 250);
+                    double stepMs = config.PrepDelayMs / (double)steps;
+                    for (int s = 0; s < steps; s++)
+                    {
+                        if (ShouldAbort())
+                        {
+                            aborted = true;
+                            reason = "Đã dừng trong lúc chuẩn bị.";
+                            break;
+                        }
+                        double remainSec = (config.PrepDelayMs - s * stepMs) / 1000.0;
+                        onProgress(new ClickProgressInfo(0, 0, 0, 0.0,
+                            $"Chuẩn bị quét đa màu sau {remainSec:0.0}s... (ESC / F8 dừng)"));
+                        if (!Win32Native.PreciseWait(stepMs, ShouldAbort))
+                        {
+                            aborted = true;
+                            reason = "Đã dừng khẩn cấp.";
+                            break;
+                        }
+                    }
+                }
+
+                for (int pass = 0; !aborted && pass <= maxPasses; pass++)
+                {
+                    if (config.MaxClicks > 0 && totalClickedOrSkipped >= config.MaxClicks)
+                    {
+                        break;
+                    }
+
+                    onProgress(new ClickProgressInfo(
+                        totalClickedOrSkipped, totalPlanned, skippedLive,
+                        totalPlanned > 0 ? totalClickedOrSkipped / (double)totalPlanned : 0.0,
+                        pass == 0
+                            ? "Đang quét toàn bộ các màu cần tô trong vùng..."
+                            : $"Đang quét bù đa màu lượt {pass + 1}..."));
+
+                    ScanOptions passOpts = pass > 0 && scanOpts.ManualPitch is null && lockedMultiPitch is > 0
+                        ? new ScanOptions
+                        {
+                            Tolerance = scanOpts.Tolerance,
+                            DotMode = scanOpts.DotMode,
+                            MinBlobArea = scanOpts.MinBlobArea,
+                            ManualPitch = lockedMultiPitch,
+                            PathMode = scanOpts.PathMode,
+                            StrictGridLock = scanOpts.StrictGridLock,
+                            ShapeFilter = scanOpts.ShapeFilter,
+                            PaletteLock = scanOpts.PaletteLock,
+                            ExcludeColors = scanOpts.ExcludeColors
+                        }
+                        : scanOpts;
+
+                    List<PaletteScanTask> tasks = captureTasksFn is not null
+                        ? captureTasksFn(passOpts)
+                        : ColorScanner.ScanTasksOnScreen(region, passOpts);
+
+                    if (tasks.Count == 0)
+                    {
+                        reason = pass > 0
+                            ? $"Hoàn tất sạch 100% đa màu! (Đã quét bù lượt {pass + 1})"
+                            : "Không tìm thấy chấm màu chuẩn Wplace nào cần tô trong vùng!";
+                        break;
+                    }
+
+                    // luu lai co o chuan tu luot dau de cac luot quet bu it diem khong bi lech pitch
+                    if (pass == 0 && lockedMultiPitch is null)
+                    {
+                        var pitchSamples = tasks.Where(t => t.Pitch >= 4f).Select(t => t.Pitch).OrderBy(p => p).ToList();
+                        if (pitchSamples.Count > 0)
+                        {
+                            lockedMultiPitch = pitchSamples[pitchSamples.Count / 2];
+                        }
+                    }
+
+                    int passDots = 0;
+                    foreach (var t in tasks) passDots += t.NeedAbs.Count;
+
+                    if (pass > 0 && passDots >= prevPassDots)
+                    {
+                        reason = $"Quét bù đa màu lượt {pass + 1} ko giảm thêm ô ({passDots} ô — có thể hết Charge) -> Tự dừng.";
+                        break;
+                    }
+                    prevPassDots = passDots;
+
+                    if (config.MaxClicks > 0)
+                    {
+                        int remBudget = config.MaxClicks - totalClickedOrSkipped;
+                        totalPlanned += Math.Min(remBudget, passDots);
+                    }
+                    else
+                    {
+                        totalPlanned += passDots;
+                    }
+
+                    // phat hien bang mau paint pixel dang mo
+                    PaletteBarLayout? layout = PaletteBarDetector.DetectOnScreen(region);
+                    if (layout is null)
+                    {
+                        aborted = true;
+                        reason = "Không thấy bảng màu Wplace đang mở để tự pick màu! Hãy bấm nút Paint trên web rồi thử lại.";
+                        break;
+                    }
+
+                    // tron nhe thu tu cac mau it o o che do human de trinh tu khong cung nhac
+                    if (config.HumanMode && tasks.Count > 2)
+                    {
+                        for (int k = 0; k + 1 < tasks.Count; k++)
+                        {
+                            if (tasks[k].NeedAbs.Count <= 12 && tasks[k + 1].NeedAbs.Count <= 12 && rng.NextDouble() < 0.45)
+                            {
+                                (tasks[k], tasks[k + 1]) = (tasks[k + 1], tasks[k]);
+                            }
+                        }
+                    }
+
+                    var rhythm = new HumanRhythmController(config.HumanTier, rng);
+
+                    for (int cIdx = 0; cIdx < tasks.Count; cIdx++)
+                    {
+                        if (ShouldAbort())
+                        {
+                            aborted = true;
+                            reason = "Đã dừng khẩn cấp (ESC / F8).";
+                            break;
+                        }
+
+                        if (config.MaxClicks > 0 && totalClickedOrSkipped >= config.MaxClicks)
+                        {
+                            break;
+                        }
+
+                        PaletteScanTask task = tasks[cIdx];
+                        List<Point2i> batchPts = task.NeedAbs;
+                        if (config.MaxClicks > 0)
+                        {
+                            int rem = config.MaxClicks - totalClickedOrSkipped;
+                            if (rem <= 0) break;
+                            if (rem < batchPts.Count) batchPts = batchPts.GetRange(0, rem);
+                        }
+
+                        onProgress(new ClickProgressInfo(
+                            totalClickedOrSkipped, totalPlanned, skippedLive,
+                            totalPlanned > 0 ? totalClickedOrSkipped / (double)totalPlanned : 0.0,
+                            $"Màu {cIdx + 1}/{tasks.Count}: Đang pick {task.Palette.Name} ({batchPts.Count} ô)..."));
+
+                        if (!PickPaletteTile(layout, task.Palette, config, profile, rng, ShouldAbort, out _))
+                        {
+                            if (ShouldAbort())
+                            {
+                                aborted = true;
+                                reason = "Đã dừng trong lúc pick màu.";
+                                break;
+                            }
+                            // bo qua mau bi an/khoa hoac chua mua trong menu paint va tiep tuc mau khac
+                            skippedColors++;
+                            continue;
+                        }
+
+                        string labelColor = task.Palette.Name;
+                        int colorNo = cIdx + 1;
+                        int colorTotal = tasks.Count;
+                        bool batchOk = ExecuteDotBatch(
+                            batchPts, [task.Palette.Color], task.ExcludeColors,
+                            task.Pitch, task.DotSize, task.Tolerance, task.DotMode,
+                            config, profile, rhythm, rng, ShouldAbort,
+                            ref totalClickedOrSkipped, totalPlanned, ref skippedLive,
+                            ref lastUiTick, freqMs,
+                            (done, total, skip) => $"Màu {colorNo}/{colorTotal} ({labelColor}): {done}/{total} · ESC/F8 dừng",
+                            onProgress,
+                            out string? batchAbortReason,
+                            isCleanupPass: pass > 0);
+
+                        if (!batchOk)
+                        {
+                            aborted = true;
+                            reason = batchAbortReason;
+                            break;
+                        }
+
+                        if (cIdx + 1 < tasks.Count)
+                        {
+                            int betweenWait = config.HumanMode ? rng.Next(140, 300) : 60;
+                            if (!Win32Native.PreciseWait(betweenWait, ShouldAbort))
+                            {
+                                aborted = true;
+                                reason = "Đã dừng khẩn cấp (ESC / F8).";
+                                break;
+                            }
+                        }
+                    }
+
+                    if (aborted || pass >= maxPasses)
+                    {
+                        break;
+                    }
+                    if (config.MaxClicks > 0 && totalClickedOrSkipped >= config.MaxClicks)
+                    {
+                        break;
+                    }
+                    if (!Win32Native.PreciseWait(350, ShouldAbort))
+                    {
+                        aborted = true;
+                        reason = "Đã dừng khẩn cấp (ESC / F8).";
+                        break;
+                    }
+                }
+
+                if (!aborted && reason is null)
+                {
+                    reason = skippedColors > 0
+                        ? $"Xong đa màu! Đã xử lý {totalClickedOrSkipped} ô (bỏ qua {skippedColors} màu bị khóa/ko thấy trên menu)."
+                        : $"Hoàn tất đa màu! Đã xử lý {totalClickedOrSkipped} ô.";
+                }
+            }
+            catch (Exception ex)
+            {
+                aborted = true;
+                reason = "Lỗi khi tô đa màu: " + ex.Message;
+            }
+            finally
+            {
+                Win32Native.timeEndPeriod(1);
+                onFinished(new ClickFinishedInfo(totalClickedOrSkipped, totalPlanned, skippedLive, aborted, reason));
+                tcs.TrySetResult();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "WplaceMultiColorWorker"
+        };
+
+        thread.Start();
+        return tcs.Task;
+    }
+
+    private static bool PickPaletteTile(
+        PaletteBarLayout layout,
+        PaletteColor pal,
+        ClickConfig config,
+        RhythmProfile profile,
+        Random rng,
+        Func<bool> shouldAbort,
+        out string? errorReason)
+    {
+        errorReason = null;
+        if (!layout.TryGetTileCenter(pal.Index, out Point2i tilePt))
+        {
+            errorReason = $"Không tìm thấy ô màu {pal.Name} trong menu Paint — có thể màu bị ẩn hoặc khóa!";
+            return false;
+        }
+
+        if (!PaletteBarDetector.VerifyTileColorOnScreen(tilePt, layout.StepX, pal.Color))
+        {
+            errorReason = $"Không xác minh được ô màu {pal.Name} trong menu Paint — hãy đảm bảo bảng màu không bị che!";
+            return false;
+        }
+
+        bool pickOk = config.HumanMode
+            ? SmoothBezierClick(
+                tilePt.X, tilePt.Y, profile, 14.0,
+                Math.Clamp(config.HoldMs, 18, 45), 10, 1.5, rng, shouldAbort,
+                checkMouseHijack: false, config.MouseHijackThresholdPx,
+                out _, out _)
+            : Win32Native.MoveAndClick(
+                tilePt.X, tilePt.Y, 10, Math.Clamp(config.HoldMs, 18, 45), shouldAbort);
+
+        if (!pickOk)
+        {
+            errorReason = "Đã dừng trong lúc tự pick màu.";
+            return false;
+        }
+
+        int waitAfterPickMs = config.HumanMode ? rng.Next(140, 240) : 140;
+        if (!Win32Native.PreciseWait(waitAfterPickMs, shouldAbort))
+        {
+            errorReason = "Đã dừng trong lúc chờ chuyển màu.";
+            return false;
+        }
+
+        return true;
+    }
+
+    // kiem tra 2 click lien tiep co nam trong vung nguy co bi trinh duyet hieu nham la double-click zoom hay khong
+    internal static bool IsDoubleClickRisk(Point2i prev, Point2i next, int safeBoxPx) =>
+        Math.Abs(next.X - prev.X) <= safeBoxPx && Math.Abs(next.Y - prev.Y) <= safeBoxPx;
+
+    // tim diem ke tiep nam ngoai vung double-click de hoan vi khong can cho delay
+    internal static int FindSafeLookaheadIndex(
+        IReadOnlyList<Point2i> queue, int startIdx, Point2i prevClicked, int safeBoxPx, int maxWindow = 48)
+    {
+        int end = Math.Min(queue.Count - 1, startIdx + maxWindow);
+        int bestIdx = -1;
+        long bestD2 = long.MaxValue;
+
+        for (int j = startIdx + 1; j <= end; j++)
+        {
+            Point2i cand = queue[j];
+            if (IsDoubleClickRisk(prevClicked, cand, safeBoxPx)) continue;
+
+            long dx = cand.X - prevClicked.X;
+            long dy = cand.Y - prevClicked.Y;
+            long d2 = dx * dx + dy * dy;
+            if (d2 < bestD2)
+            {
+                bestD2 = d2;
+                bestIdx = j;
+            }
+        }
+
+        return bestIdx;
+    }
+
+    // thuc thi click danh sach diem co live verify, chong double-click zoom va failsafe giat chuot
+    private static bool ExecuteDotBatch(
+        IReadOnlyList<Point2i> points,
+        IReadOnlyList<RgbColor> targets,
+        IReadOnlyList<RgbColor> excludes,
+        float pitch,
+        float dotSize,
+        float tolerance,
+        bool dotMode,
+        ClickConfig config,
+        RhythmProfile profile,
+        HumanRhythmController rhythm,
+        Random rng,
+        Func<bool> shouldAbort,
+        ref int totalClickedOrSkipped,
+        int totalPlanned,
+        ref int skippedLive,
+        ref long lastUiTick,
+        double freqMs,
+        Func<int, int, int, string?>? statusMsgFn,
+        Action<ClickProgressInfo> onProgress,
+        out string? abortReason,
+        bool isCleanupPass = false)
+    {
+        abortReason = null;
+        var workPts = new List<Point2i>(points);
+        int safeDblPx = Win32Native.GetDoubleClickSafeBoxPx();
+        int safeDblMs = Win32Native.GetDoubleClickSafeIntervalMs();
+
+        Point2i? lastPlacedCursor = null;
+        Point2i? lastClickedPos = null;
+        long lastClickTick = 0;
+        bool mouseHijacked = false;
+
+        bool CheckAbortWithHijack(Point2i? expected)
+        {
+            if (shouldAbort()) return true;
+            if (config.MouseHijackStop && expected is Point2i exp &&
+                IsMouseHijacked(exp, Win32Native.GetCursorPosPoint(), config.MouseHijackThresholdPx))
+            {
+                mouseHijacked = true;
+                return true;
+            }
+            return false;
+        }
+
+        double maxSafeJitter = Math.Min(Math.Max(0.0, pitch * 0.20), Math.Max(0.0, dotSize * 0.35));
+        float liveTol = isCleanupPass
+            ? (tolerance <= 2f ? Math.Max(3.2f, tolerance + 1.8f) : Math.Max(tolerance + 12f, config.LiveVerifyTolerance + 4f))
+            : (tolerance <= 2f ? Math.Max(1.5f, tolerance + 1f) : Math.Max(tolerance + 8f, config.LiveVerifyTolerance));
+        float strictRingTol = tolerance <= 0f ? 0.5f : tolerance;
+        var (canLiveRingCheck, ringOff) = ComputeLiveRingConfig(pitch, dotSize, dotMode);
+        int patchRadius = canLiveRingCheck ? Math.Max(1, ringOff) : 1;
+        int patchSize = patchRadius * 2 + 1;
+        int consecutiveMisses = 0;
+
+        for (int i = 0; i < workPts.Count; i++)
+        {
+            if (CheckAbortWithHijack(lastPlacedCursor))
+            {
+                abortReason = mouseHijacked
+                    ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
+                    : "Đã dừng khẩn cấp (ESC / F8).";
+                return false;
+            }
+
+            // chong double-click gay zoom ban do khi click hai o sat nhau (< ~14px) trong < 560ms
+            if (lastClickedPos is Point2i prevClick && IsDoubleClickRisk(prevClick, workPts[i], safeDblPx))
+            {
+                double sinceLastClickMs = (Stopwatch.GetTimestamp() - lastClickTick) / freqMs;
+                if (sinceLastClickMs < safeDblMs)
+                {
+                    int swapIdx = FindSafeLookaheadIndex(workPts, i, prevClick, safeDblPx);
+                    if (swapIdx > i)
+                    {
+                        (workPts[i], workPts[swapIdx]) = (workPts[swapIdx], workPts[i]);
+                    }
+                    else
+                    {
+                        double remainWait = safeDblMs - sinceLastClickMs;
+                        if (remainWait > 0.0 && !Win32Native.PreciseWait(remainWait, () => CheckAbortWithHijack(lastPlacedCursor)))
+                        {
+                            abortReason = mouseHijacked
+                                ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
+                                : "Đã dừng khẩn cấp (ESC / F8).";
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            Point2i target = workPts[i];
+
+            if (config.LiveVerify)
+            {
+                var (patchBmp, patchBgra, patchStride) = ScreenCapture.CaptureRegion(
+                    new GridRegion(target.X - patchRadius, target.Y - patchRadius, patchSize, patchSize));
+                float dE;
+                bool alreadyPainted;
+                using (patchBmp)
+                {
+                    (dE, alreadyPainted) = EvaluateLivePatch(
+                        patchBgra, patchSize, patchStride,
+                        ringOff, canLiveRingCheck, targets, strictRingTol, excludes);
+                }
+
+                if (alreadyPainted)
+                {
+                    skippedLive++;
+                    totalClickedOrSkipped++;
+                    consecutiveMisses = 0;
+                    ReportBatchIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, statusMsgFn, onProgress);
+                    continue;
+                }
+
+                if (dE > liveTol)
+                {
+                    consecutiveMisses++;
+                    skippedLive++;
+                    totalClickedOrSkipped++;
+                    ReportBatchIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, statusMsgFn, onProgress);
+                    if (consecutiveMisses >= 12)
+                    {
+                        abortReason = "Phát hiện map bị lệch / đổi tab (12 ô liên tiếp sai màu) -> Tự dừng an toàn!";
+                        return false;
+                    }
+                    continue;
+                }
+                else
+                {
+                    consecutiveMisses = 0;
+                }
+            }
+
+            bool clickOk;
+            // click dau tien cua moi mau doi cho hover canvas on dinh hon sau khi nhay tu menu paint len
+            int effSettle = i == 0 ? Math.Max(26, config.PreClickSettleMs) : config.PreClickSettleMs;
+            if (config.HumanMode)
+            {
+                clickOk = SmoothBezierClick(
+                    target.X, target.Y, profile, rhythm.GlideMs,
+                    config.HoldMs, effSettle,
+                    maxSafeJitter, rng, shouldAbort,
+                    config.MouseHijackStop, config.MouseHijackThresholdPx,
+                    out bool bezierHijacked, out Point2i placedPos);
+                lastPlacedCursor = placedPos;
+                if (!clickOk)
+                {
+                    abortReason = bezierHijacked
+                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
+                        : "Đã dừng khẩn cấp (ESC / F8).";
+                    return false;
+                }
+
+                lastClickedPos = placedPos;
+                lastClickTick = Stopwatch.GetTimestamp();
+
+                double distToNext = 0.0;
+                if (i + 1 < workPts.Count)
+                {
+                    Point2i nxt = workPts[i + 1];
+                    double dxn = nxt.X - target.X;
+                    double dyn = nxt.Y - target.Y;
+                    distToNext = Math.Sqrt(dxn * dxn + dyn * dyn);
+                }
+
+                double waitMs = rhythm.NextWaitMs(config.DelayMs, distToNext, pitch, rng, out _);
+                if (!Win32Native.PreciseWait(waitMs, () => CheckAbortWithHijack(lastPlacedCursor)))
+                {
+                    abortReason = mouseHijacked
+                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
+                        : "Đã dừng khẩn cấp (ESC / F8).";
+                    return false;
+                }
+            }
+            else
+            {
+                int cx = target.X;
+                int cy = target.Y;
+                int hold = config.HoldMs;
+                int settle = effSettle;
+                double delay = config.DelayMs;
+
+                if (config.RandomizeClassic)
+                {
+                    if (maxSafeJitter >= 1.0)
+                    {
+                        int j = Math.Min(1, (int)Math.Floor(maxSafeJitter));
+                        cx += rng.Next(-j, j + 1);
+                        cy += rng.Next(-j, j + 1);
+                    }
+                    hold = Math.Clamp((int)Math.Round(NextGaussian(rng, config.HoldMs, Math.Max(2.0, config.HoldMs * 0.22))), 8, 180);
+                    settle = Math.Max(3, effSettle + rng.Next(-2, 3));
+                    delay = Math.Clamp(NextGaussian(rng, config.DelayMs, Math.Max(4.0, config.DelayMs * 0.25)), 4.0, 5000.0);
+                }
+
+                clickOk = Win32Native.MoveAndClick(cx, cy, settle, hold, shouldAbort);
+                lastPlacedCursor = new Point2i(cx, cy);
+                if (!clickOk)
+                {
+                    abortReason = "Đã dừng khẩn cấp (ESC / F8).";
+                    return false;
+                }
+
+                lastClickedPos = lastPlacedCursor;
+                lastClickTick = Stopwatch.GetTimestamp();
+
+                if (!Win32Native.PreciseWait(delay, () => CheckAbortWithHijack(lastPlacedCursor)))
+                {
+                    abortReason = mouseHijacked
+                        ? "Đã tự dừng vì bạn giật chuột ra ngoài (Mouse Failsafe)."
+                        : "Đã dừng khẩn cấp (ESC / F8).";
+                    return false;
+                }
+            }
+
+            totalClickedOrSkipped++;
+            ReportBatchIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, statusMsgFn, onProgress);
+        }
+
+        return true;
+    }
+
+    private static void ReportBatchIfDue(
+        ref long lastUiTick, double freqMs, int done, int total, int skippedLive,
+        Func<int, int, int, string?>? statusMsgFn,
+        Action<ClickProgressInfo> onProgress)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if ((now - lastUiTick) / freqMs >= 50.0 || done >= total)
+        {
+            lastUiTick = now;
+            double prog = total > 0 ? Math.Min(1.0, done / (double)total) : 0.99;
+            string? msg = statusMsgFn?.Invoke(done, total, skippedLive);
+            onProgress(new ClickProgressInfo(done, total, skippedLive, prog, msg));
+        }
     }
 
     private static void ReportIfDue(

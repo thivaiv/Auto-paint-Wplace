@@ -27,7 +27,9 @@ public sealed class MainForm : Form
     private bool _loadingSettings;
 
     // controls buoc 1
-    private readonly Button _btnRegion;
+    private readonly Button _btnRegionRect;
+    private readonly Button _btnRegionLasso;
+    private readonly Button _btnRegionPoly;
     private readonly Label _lblRegion;
     private readonly Button _btnPick;
     private readonly Button _btnPalette;
@@ -68,12 +70,14 @@ public sealed class MainForm : Form
     private readonly NumericUpDown _numPrepMs;
     private readonly NumericUpDown _numRescanPasses;
     private readonly CheckBox _chkAutoHide;
+    private readonly CheckBox _chkAutoPickPalette;
     private readonly CheckBox _chkLiveVerify;
     private readonly CheckBox _chkRandomize;
     private readonly CheckBox _chkHumanMode;
     private readonly CheckBox _chkMouseFailsafe;
     private readonly CheckBox _chkMiniHud;
     private readonly Label _lblSpeedHint;
+    private readonly Button _btnAutoMulti;
     private readonly Button _btnStart;
     private readonly Button _btnStop;
     private readonly ProgressBar _progressBar;
@@ -105,9 +109,17 @@ public sealed class MainForm : Form
         var card1 = Theme.CreateCard(14, 76, 352, 272);
         card1.Controls.Add(Theme.CreateLabel("1. Vùng vẽ & Phân biệt màu (CIEDE2000)", 12, 10, 326, 22, Theme.AccentAmber, Theme.FontSection));
 
-        _btnRegion = Theme.CreateButton("Khoanh vùng vẽ", 12, 38, 328, 30, Theme.AccentGreen);
-        _btnRegion.Click += (_, _) => StartRegionSelect();
-        card1.Controls.Add(_btnRegion);
+        _btnRegionRect = Theme.CreateButton("Chữ nhật", 12, 38, 106, 30, Theme.AccentGreen);
+        _btnRegionRect.Click += (_, _) => StartRegionSelect(RegionShapeMode.Rectangle);
+        card1.Controls.Add(_btnRegionRect);
+
+        _btnRegionLasso = Theme.CreateButton("Khoanh tự do", 123, 38, 110, 30, Theme.AccentGreen);
+        _btnRegionLasso.Click += (_, _) => StartRegionSelect(RegionShapeMode.Lasso);
+        card1.Controls.Add(_btnRegionLasso);
+
+        _btnRegionPoly = Theme.CreateButton("Đa giác", 238, 38, 102, 30, Theme.AccentGreen);
+        _btnRegionPoly.Click += (_, _) => StartRegionSelect(RegionShapeMode.Polygon);
+        card1.Controls.Add(_btnRegionPoly);
 
         _lblRegion = Theme.CreateLabel("Chưa chọn vùng màn hình.", 12, 72, 328, 18, Theme.TextMuted, Theme.FontSmall);
         card1.Controls.Add(_lblRegion);
@@ -222,7 +234,8 @@ public sealed class MainForm : Form
         _cboPathMode.Items.AddRange([
             "Zic-zac theo cụm (Vùng rộng - Khuyên dùng)",
             "Zic-zac toàn hàng (Serpentine)",
-            "Gần nhất + 2-opt (Gỡ chéo)"
+            "Gần nhất + 2-opt (Gỡ chéo)",
+            "Nhánh liền kề tự nhiên (Branch + Tô bù)"
         ]);
         _cboPathMode.SelectedIndex = 0;
         card2.Controls.Add(_cboPathMode);
@@ -274,81 +287,89 @@ public sealed class MainForm : Form
         _cboSpeedPreset.SelectedIndexChanged += (_, _) => ApplySpeedPreset(_cboSpeedPreset.SelectedIndex);
         card3.Controls.Add(_cboSpeedPreset);
 
-        y += 32;
+        y += 30;
         card3.Controls.Add(Theme.CreateLabel("Giới hạn click (0 = hết):", 12, y + 3, 218, 20));
         _numMaxClicks = Theme.CreateNumeric(244, y, 98, 0, 100000, 0);
         card3.Controls.Add(_numMaxClicks);
 
-        y += 30;
+        y += 27;
         card3.Controls.Add(Theme.CreateLabel("Độ trễ giữa 2 click (ms):", 12, y + 3, 218, 20));
         _numDelayMs = Theme.CreateNumeric(244, y, 98, 4, 5000, 55);
         _numDelayMs.ValueChanged += (_, _) => UpdateSpeedHint();
         card3.Controls.Add(_numDelayMs);
 
-        y += 30;
+        y += 27;
         card3.Controls.Add(Theme.CreateLabel("Thời gian giữ chuột (ms):", 12, y + 3, 218, 20));
         _numHoldMs = Theme.CreateNumeric(244, y, 98, 6, 200, 24);
         _numHoldMs.ValueChanged += (_, _) => UpdateSpeedHint();
         card3.Controls.Add(_numHoldMs);
 
-        y += 30;
+        y += 27;
         card3.Controls.Add(Theme.CreateLabel("Đếm ngược chuẩn bị (ms):", 12, y + 3, 218, 20));
         _numPrepMs = Theme.CreateNumeric(244, y, 98, 0, 10000, 1200);
         card3.Controls.Add(_numPrepMs);
 
-        y += 30;
+        y += 27;
         card3.Controls.Add(Theme.CreateLabel("Tự quét bù ô sót (lượt):", 12, y + 3, 218, 20));
         _numRescanPasses = Theme.CreateNumeric(244, y, 98, 0, 3, 2);
         card3.Controls.Add(_numRescanPasses);
 
-        y += 32;
+        y += 28;
         _chkAutoHide = Theme.CreateCheckBox("Tự ẩn hoàn toàn app khi quét & chấm", 12, y, 332, true);
         card3.Controls.Add(_chkAutoHide);
 
-        y += 23;
+        y += 22;
+        _chkAutoPickPalette = Theme.CreateCheckBox("Tự pick màu trong menu Paint trước khi chấm", 12, y, 332, true);
+        card3.Controls.Add(_chkAutoPickPalette);
+
+        y += 22;
         _chkLiveVerify = Theme.CreateCheckBox("Verify pixel 3×3 (né ô đã tô, dừng khi lệch map)", 12, y, 332, true);
         card3.Controls.Add(_chkLiveVerify);
 
-        y += 23;
+        y += 22;
         _chkRandomize = Theme.CreateCheckBox("Ngẫu nhiên nhẹ (tự kẹp theo cỡ chấm)", 12, y, 332, true);
         card3.Controls.Add(_chkRandomize);
 
-        y += 23;
+        y += 22;
         _chkHumanMode = Theme.CreateCheckBox("Lia chuột cong mượt (Bezier Ease-In-Out)", 12, y, 332, true);
         _chkHumanMode.CheckedChanged += (_, _) => UpdateSpeedHint();
         card3.Controls.Add(_chkHumanMode);
 
-        y += 23;
+        y += 22;
         _chkMouseFailsafe = Theme.CreateCheckBox("Tự dừng khi bạn giật chuột ra ngoài (Failsafe)", 12, y, 332, true);
         card3.Controls.Add(_chkMouseFailsafe);
 
-        y += 23;
+        y += 22;
         _chkMiniHud = Theme.CreateCheckBox("Hiện thanh trạng thái nổi khi ẩn app (Mini HUD)", 12, y, 332, true);
         card3.Controls.Add(_chkMiniHud);
 
-        y += 25;
+        y += 24;
         _lblSpeedHint = Theme.CreateLabel("", 12, y, 332, 18, Theme.AccentGreen, Theme.FontSmall);
         card3.Controls.Add(_lblSpeedHint);
 
-        y += 22;
+        y += 20;
         var tipBox = Theme.CreateLabel(
-            "Mẹo màu sắc: Nếu bị dính màu na ná bên cạnh, trỏ vào màu đó bấm Alt+F2 để né màu. Chấm bị phủ nền đất/biển khác nhau thì bấm Shift+F2 lấy thêm mẫu, hoặc kéo Tolerance về 0 để khớp RGB tuyệt đối.",
-            12, y, 332, 64, Theme.TextMuted, Theme.FontSmall);
+            "Mẹo màu: Alt+F2 né màu gần | Shift+F2 +mẫu | Quét 1 màu xong bấm BẮT ĐẦU, hoặc bấm TỰ TÔ ĐA MÀU cho ảnh nhiều chấm li ti.",
+            12, y, 332, 44, Theme.TextMuted, Theme.FontSmall);
         card3.Controls.Add(tipBox);
         UpdateSpeedHint();
 
-        _btnStart = Theme.CreateButton("BẮT ĐẦU CHẤM (F7)", 12, 464, 210, 42, Theme.AccentGreen, Color.White, Theme.FontSection);
+        _btnAutoMulti = Theme.CreateButton("TỰ TÔ ĐA MÀU (Quét & Pick hết màu trong vùng)", 12, 430, 330, 34, Theme.AccentAmber, Color.FromArgb(20, 17, 11), Theme.FontBodyBold);
+        _btnAutoMulti.Click += (_, _) => StartAutoMultiClicking();
+        card3.Controls.Add(_btnAutoMulti);
+
+        _btnStart = Theme.CreateButton("BẮT ĐẦU CHẤM (F7)", 12, 470, 210, 42, Theme.AccentGreen, Color.White, Theme.FontSection);
         _btnStart.Click += (_, _) => StartClicking();
         card3.Controls.Add(_btnStart);
 
-        _btnStop = Theme.CreateButton("DỪNG (F8)", 228, 464, 114, 42, Theme.DangerRed, Color.White, Theme.FontSection);
+        _btnStop = Theme.CreateButton("DỪNG (F8)", 228, 470, 114, 42, Theme.DangerRed, Color.White, Theme.FontSection);
         _btnStop.Enabled = false;
         _btnStop.Click += (_, _) => EmergencyStop();
         card3.Controls.Add(_btnStop);
 
         _progressBar = new ProgressBar
         {
-            Location = new Point(12, 520),
+            Location = new Point(12, 522),
             Size = new Size(330, 18),
             Minimum = 0,
             Maximum = 1000,
@@ -718,6 +739,7 @@ public sealed class MainForm : Form
         0 => PathMode.TileSerpentine,
         1 => PathMode.Serpentine,
         2 => PathMode.NearestNeighbor2Opt,
+        3 => PathMode.OrganicBranching,
         _ => PathMode.TileSerpentine
     };
 
@@ -734,12 +756,13 @@ public sealed class MainForm : Form
         ExcludeColors = [.. _excludeColors]
     };
 
-    private void StartRegionSelect()
+    private void StartRegionSelect(RegionShapeMode mode)
     {
         if (_isScanning || _isClicking) return;
 
         Point savedLoc = HideCompletelyForCapture();
         var selector = new RegionSelectorForm(
+            mode,
             onComplete: rect =>
             {
                 _region = rect;
@@ -748,12 +771,20 @@ public sealed class MainForm : Form
                 _btnPreview.Enabled = false;
                 _btnPreview.BackColor = Theme.SecondaryBtn;
                 _btnPreview.ForeColor = Theme.TextPrimary;
-                _lblRegion.Text = $"Vùng ({rect.X}, {rect.Y})  •  {rect.Width} × {rect.Height} px";
+                string shapeInfo = rect.HasPolygonMask
+                    ? rect.Shape switch
+                    {
+                        RegionShapeMode.Lasso => $"Khoanh tự do ({rect.PolygonRel!.Length} đỉnh)",
+                        RegionShapeMode.Polygon => $"Đa giác ({rect.PolygonRel!.Length} đỉnh)",
+                        _ => "Chữ nhật"
+                    }
+                    : "Chữ nhật";
+                _lblRegion.Text = $"{shapeInfo} ({rect.X}, {rect.Y})  •  {rect.Width} × {rect.Height} px";
                 _lblRegion.ForeColor = Theme.TextPrimary;
-                _lblStats.Text = "Đã đổi vùng. Bấm 'Quét & Đếm ô'.";
+                _lblStats.Text = "Đã đổi vùng. Bấm 'Quét (F6)' hoặc 'Soi màu'.";
                 _lblPitch.Text = "";
                 RestoreAfterCapture(savedLoc);
-                SetStatus("Đã khoanh vùng thành công.", Theme.AccentGreen);
+                SetStatus($"Đã chọn vùng ({shapeInfo}) thành công.", Theme.AccentGreen);
             },
             onCancel: msg =>
             {
@@ -822,6 +853,7 @@ public sealed class MainForm : Form
             _numMinArea.Value = Math.Clamp(s.MinArea, _numMinArea.Minimum, _numMinArea.Maximum);
             _cboPathMode.SelectedIndex = Math.Clamp(s.PathModeIndex, 0, _cboPathMode.Items.Count - 1);
             _chkAutoHide.Checked = s.AutoHide;
+            _chkAutoPickPalette.Checked = s.AutoPickPaletteColor;
             _chkLiveVerify.Checked = s.LiveVerify;
             _chkRandomize.Checked = s.Randomize;
             _chkHumanMode.Checked = s.HumanMode;
@@ -854,6 +886,7 @@ public sealed class MainForm : Form
             MinArea = (int)_numMinArea.Value,
             PathModeIndex = _cboPathMode.SelectedIndex,
             AutoHide = _chkAutoHide.Checked,
+            AutoPickPaletteColor = _chkAutoPickPalette.Checked,
             LiveVerify = _chkLiveVerify.Checked,
             Randomize = _chkRandomize.Checked,
             HumanMode = _chkHumanMode.Checked,
@@ -1029,33 +1062,68 @@ public sealed class MainForm : Form
         _previewForm.Show(this);
     }
 
+    private ClickConfig BuildClickConfig() => new()
+    {
+        MaxClicks = (int)_numMaxClicks.Value,
+        DelayMs = (int)_numDelayMs.Value,
+        HoldMs = (int)_numHoldMs.Value,
+        PreClickSettleMs = 6,
+        PrepDelayMs = (int)_numPrepMs.Value,
+        AutoHideWindow = _chkAutoHide.Checked,
+        LiveVerify = _chkLiveVerify.Checked,
+        RandomizeClassic = _chkRandomize.Checked,
+        HumanMode = _chkHumanMode.Checked,
+        HumanTier = GetSelectedHumanTier(),
+        AutoRescanPasses = (int)_numRescanPasses.Value,
+        PathMode = GetSelectedPathMode(),
+        MouseHijackStop = _chkMouseFailsafe.Checked,
+        AutoPickPaletteColor = _chkAutoPickPalette.Checked
+    };
+
+    private T WrapHudCapture<T>(Func<T> fn)
+    {
+        if (!IsDisposed && _miniHud is not null)
+        {
+            try
+            {
+                Invoke(() => _miniHud?.Hide());
+            }
+            catch
+            {
+                // bo qua neu cua so da dong
+            }
+        }
+        Win32Native.FlushDwmFrames(2);
+        try
+        {
+            return fn();
+        }
+        finally
+        {
+            if (!IsDisposed && _miniHud is not null)
+            {
+                BeginInvoke(() =>
+                {
+                    if (_isClicking && !IsDisposed)
+                    {
+                        _miniHud?.ShowNoActivate();
+                    }
+                });
+            }
+        }
+    }
+
     private async void StartClicking()
     {
         if (_isClicking || _isScanning) return;
         if (_scanResult is null || _scanResult.NeedAbs.Count == 0)
         {
-            SetStatus("Chưa có ô nào để chấm. Hãy bấm 'Quét & Đếm ô' trước!", Theme.DangerRed);
+            SetStatus("Chưa có ô nào để chấm. Hãy bấm 'Quét (F6)' hoặc 'Tự tô đa màu'!", Theme.DangerRed);
             return;
         }
 
         SaveCurrentSettings();
-        var cfg = new ClickConfig
-        {
-            MaxClicks = (int)_numMaxClicks.Value,
-            DelayMs = (int)_numDelayMs.Value,
-            HoldMs = (int)_numHoldMs.Value,
-            PreClickSettleMs = 6,
-            PrepDelayMs = (int)_numPrepMs.Value,
-            AutoHideWindow = _chkAutoHide.Checked,
-            LiveVerify = _chkLiveVerify.Checked,
-            RandomizeClassic = _chkRandomize.Checked,
-            HumanMode = _chkHumanMode.Checked,
-            HumanTier = GetSelectedHumanTier(),
-            AutoRescanPasses = (int)_numRescanPasses.Value,
-            PathMode = GetSelectedPathMode(),
-            MouseHijackStop = _chkMouseFailsafe.Checked
-        };
-
+        ClickConfig cfg = BuildClickConfig();
         GridRegion reg = _scanResult.Region;
         RgbColor[] colors = _scanResult.TargetColors.Count > 0
             ? [.. _scanResult.TargetColors]
@@ -1076,13 +1144,83 @@ public sealed class MainForm : Form
             }
             : scanOpts;
 
+        int totalScanned = _scanResult.NeedAbs.Count;
+        await RunManagedSessionAsync(
+            reg,
+            cfg,
+            "Chuẩn bị chấm... (ESC / F8 dừng)",
+            (onProgress, onFinished) => ClickEngine.RunAsync(
+                _scanResult,
+                cfg,
+                _profile,
+                _clickCts!.Token,
+                onProgress,
+                onFinished,
+                rescanFn: () => WrapHudCapture(() => GridAnalyzer.AnalyzeScreen(reg, colors, rescanOpts))),
+            fin =>
+            {
+                if (cfg.MaxClicks > 0 && fin.Total < totalScanned)
+                {
+                    _progressBar.Value = 1000;
+                    SetStatus($"Đã dừng theo Giới hạn click ({fin.Done}/{totalScanned} ô) — đặt Giới hạn về 0 để tô hết!", Theme.AccentAmber);
+                }
+                else
+                {
+                    _progressBar.Value = 1000;
+                    string tail = fin.Reason ?? $"Hoàn tất! Đã xử lý {fin.Done}/{fin.Total} ô (Bỏ qua live: {fin.SkippedLive}).";
+                    SetStatus(tail, Theme.AccentGreen);
+                }
+            });
+    }
+
+    private async void StartAutoMultiClicking()
+    {
+        if (_isClicking || _isScanning) return;
+        if (_region is null)
+        {
+            SetStatus("Hãy khoanh vùng vẽ ở Bước 1 trước!", Theme.DangerRed);
+            return;
+        }
+
+        SaveCurrentSettings();
+        ClickConfig cfg = BuildClickConfig();
+        GridRegion reg = _region.Value;
+        ScanOptions scanOpts = BuildScanOptions();
+
+        await RunManagedSessionAsync(
+            reg,
+            cfg,
+            "Chuẩn bị quét & tô đa màu... (F8 dừng)",
+            (onProgress, onFinished) => ClickEngine.RunMultiColorAsync(
+                reg,
+                scanOpts,
+                cfg,
+                _profile,
+                _clickCts!.Token,
+                onProgress,
+                onFinished,
+                captureTasksFn: passOpts => WrapHudCapture(() => ColorScanner.ScanTasksOnScreen(reg, passOpts))),
+            fin =>
+            {
+                _progressBar.Value = 1000;
+                string tail = fin.Reason ?? $"Hoàn tất đa màu! Đã xử lý {fin.Done}/{fin.Total} ô.";
+                SetStatus(tail, Theme.AccentGreen);
+            });
+    }
+
+    private async Task RunManagedSessionAsync(
+        GridRegion reg,
+        ClickConfig cfg,
+        string initialHudText,
+        Func<Action<ClickProgressInfo>, Action<ClickFinishedInfo>, Task> startEngineFn,
+        Action<ClickFinishedInfo> onSuccessFinish)
+    {
         _isClicking = true;
         _clickCts = new CancellationTokenSource();
         _progressBar.Value = 0;
         SetControlsEnabled(false);
         _btnStop.Enabled = true;
 
-        int totalScanned = _scanResult.NeedAbs.Count;
         Point savedLoc = Location;
         CloseMiniHud();
         if (cfg.AutoHideWindow)
@@ -1092,19 +1230,15 @@ public sealed class MainForm : Form
             {
                 _miniHud = new MiniHudForm();
                 _miniHud.PositionAvoidRegion(reg);
-                _miniHud.UpdateText("Chuẩn bị chấm... (ESC / F8 dừng)", Theme.AccentAmber);
+                _miniHud.UpdateText(initialHudText, Theme.AccentAmber);
                 _miniHud.ShowNoActivate();
             }
         }
 
         Stopwatch? rateSw = null;
 
-        await ClickEngine.RunAsync(
-            _scanResult,
-            cfg,
-            _profile,
-            _clickCts.Token,
-            onProgress: info =>
+        await startEngineFn(
+            info =>
             {
                 if (IsDisposed) return;
                 BeginInvoke(() =>
@@ -1131,7 +1265,7 @@ public sealed class MainForm : Form
                     }
                 });
             },
-            onFinished: fin =>
+            fin =>
             {
                 if (IsDisposed) return;
                 BeginInvoke(() =>
@@ -1150,50 +1284,11 @@ public sealed class MainForm : Form
                     {
                         SetStatus($"{fin.Reason ?? "Đã dừng"} ({fin.Done}/{fin.Total} ô)", Theme.DangerRed);
                     }
-                    else if (cfg.MaxClicks > 0 && fin.Total < totalScanned)
-                    {
-                        _progressBar.Value = 1000;
-                        SetStatus($"Đã dừng theo Giới hạn click ({fin.Done}/{totalScanned} ô) — đặt Giới hạn về 0 để tô hết!", Theme.AccentAmber);
-                    }
                     else
                     {
-                        _progressBar.Value = 1000;
-                        string tail = fin.Reason ?? $"Hoàn tất! Đã xử lý {fin.Done}/{fin.Total} ô (Bỏ qua live: {fin.SkippedLive}).";
-                        SetStatus(tail, Theme.AccentGreen);
+                        onSuccessFinish(fin);
                     }
                 });
-            },
-            rescanFn: () =>
-            {
-                if (!IsDisposed && _miniHud is not null)
-                {
-                    try
-                    {
-                        Invoke(() => _miniHud?.Hide());
-                    }
-                    catch
-                    {
-                        // bo qua neu cua so da dong
-                    }
-                }
-                Win32Native.FlushDwmFrames(2);
-                try
-                {
-                    return GridAnalyzer.AnalyzeScreen(reg, colors, rescanOpts);
-                }
-                finally
-                {
-                    if (!IsDisposed && _miniHud is not null)
-                    {
-                        BeginInvoke(() =>
-                        {
-                            if (_isClicking && !IsDisposed)
-                            {
-                                _miniHud?.ShowNoActivate();
-                            }
-                        });
-                    }
-                }
             });
     }
 
@@ -1206,7 +1301,9 @@ public sealed class MainForm : Form
 
     private void SetControlsEnabled(bool enabled)
     {
-        _btnRegion.Enabled = enabled;
+        _btnRegionRect.Enabled = enabled;
+        _btnRegionLasso.Enabled = enabled;
+        _btnRegionPoly.Enabled = enabled;
         _btnPick.Enabled = enabled;
         _btnPalette.Enabled = enabled;
         _btnAddSample.Enabled = enabled && _targetColors.Count >= 1 && _targetColors.Count < 3;
@@ -1231,11 +1328,13 @@ public sealed class MainForm : Form
         _numPrepMs.Enabled = enabled;
         _numRescanPasses.Enabled = enabled;
         _chkAutoHide.Enabled = enabled;
+        _chkAutoPickPalette.Enabled = enabled;
         _chkLiveVerify.Enabled = enabled;
         _chkRandomize.Enabled = enabled;
         _chkHumanMode.Enabled = enabled;
         _chkMouseFailsafe.Enabled = enabled;
         _chkMiniHud.Enabled = enabled;
+        _btnAutoMulti.Enabled = enabled;
         _btnStart.Enabled = enabled;
     }
 }

@@ -25,6 +25,7 @@ public sealed class AppSettings
     public bool HumanMode { get; set; } = true;
     public bool MouseHijackStop { get; set; } = true;
     public bool ShowMiniHud { get; set; } = true;
+    public bool AutoPickPaletteColor { get; set; } = true;
 
     public static string GetDefaultPath() =>
         Path.Combine(AppContext.BaseDirectory, "settings.json");

@@ -7,6 +7,8 @@ namespace WplacePainter.Core;
 // lop goi win32 api truc tiep cho chuot, ban phim, man hinh va timer
 public static class Win32Native
 {
+    public const int SM_CXDOUBLECLK = 36;
+    public const int SM_CYDOUBLECLK = 37;
     public const int SM_XVIRTUALSCREEN = 76;
     public const int SM_YVIRTUALSCREEN = 77;
     public const int SM_CXVIRTUALSCREEN = 78;
@@ -103,6 +105,9 @@ public static class Win32Native
     public static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll")]
+    public static extern uint GetDoubleClickTime();
+
+    [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -191,6 +196,22 @@ public static class Win32Native
     }
 
     public static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    // lay ban kinh an toan tranh kich hoat double-click zoom ban do tren trinh duyet
+    public static int GetDoubleClickSafeBoxPx()
+    {
+        int cx = Math.Max(4, GetSystemMetrics(SM_CXDOUBLECLK));
+        int cy = Math.Max(4, GetSystemMetrics(SM_CYDOUBLECLK));
+        return Math.Max(14, Math.Max(cx, cy) * 2 + 4);
+    }
+
+    // lay thoi gian an toan vuot nguong double-click cua windows
+    public static int GetDoubleClickSafeIntervalMs()
+    {
+        uint ms = GetDoubleClickTime();
+        if (ms == 0) ms = 500;
+        return Math.Clamp((int)ms + 60, 560, 1200);
+    }
 
     // di chuyen chuot theo toa do vat ly chuan xac (khong bi sai so chia ty le 65535)
     public static void SendMouseMoveAbsolute(int x, int y)

@@ -32,6 +32,26 @@ public sealed class PreviewForm : Form
             g.DrawImage(scan.Snapshot, new Rectangle(0, 0, dispW, dispH));
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
+            // lam mo vung ngoai da giac va ke vien khu vuc da khoanh
+            if (scan.Region.HasPolygonMask && scan.Region.PolygonRel is Point2i[] poly && poly.Length >= 3)
+            {
+                var polyPts = new PointF[poly.Length];
+                for (int i = 0; i < poly.Length; i++)
+                {
+                    polyPts[i] = new PointF((float)(poly[i].X * scaleX), (float)(poly[i].Y * scaleY));
+                }
+
+                using var polyPath = new GraphicsPath();
+                polyPath.AddPolygon(polyPts);
+                using var outsideReg = new Region(new Rectangle(0, 0, dispW, dispH));
+                outsideReg.Exclude(polyPath);
+                using var dimBrush = new SolidBrush(Color.FromArgb(140, 10, 14, 13));
+                g.FillRegion(dimBrush, outsideReg);
+
+                using var polyPen = new Pen(Color.FromArgb(225, 56, 224, 150), 1.8f);
+                g.DrawPath(polyPen, polyPath);
+            }
+
             // ve lo trinh di chuot
             if (scan.NeedRel.Count > 1)
             {

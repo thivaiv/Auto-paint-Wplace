@@ -1214,7 +1214,8 @@ public static class SelfTest
                     Randomize = false,
                     HumanMode = false,
                     MouseHijackStop = false,
-                    ShowMiniHud = false
+                    ShowMiniHud = false,
+                    AutoPickPaletteColor = false
                 };
                 saved.Save(tempPath);
 
@@ -1238,7 +1239,8 @@ public static class SelfTest
                     && !loaded.Randomize
                     && !loaded.HumanMode
                     && !loaded.MouseHijackStop
-                    && !loaded.ShowMiniHud;
+                    && !loaded.ShowMiniHud
+                    && !loaded.AutoPickPaletteColor;
 
                 return (ok, $"RoundTripOk={ok}, Pitch={loaded.ManualPitch}, Delay={loaded.DelayMs}");
             }
@@ -1266,6 +1268,558 @@ public static class SelfTest
             bool ok3 = c3.X < 100 && c3.Y < 100;
 
             return (ok1 && ok2 && ok3, $"TopLeftBlocked->{c1}, TopHalfBlocked->{c2}, BottomRight->{c3}");
+        });
+
+        Check("PathOptimizer OrganicBranching adjacent walk, erratic branching, backfill & multi-cluster speed", () =>
+        {
+            var grid = new List<Point2i>(100);
+            for (int r = 0; r < 10; r++)
+            {
+                for (int c = 0; c < 10; c++)
+                {
+                    grid.Add(new Point2i(20 + c * 16, 20 + r * 16));
+                }
+            }
+
+            var pathA = PathOptimizer.SortOrganicBranching(grid, 16f, new Random(42));
+            var pathB = PathOptimizer.SortOrganicBranching(grid, 16f, new Random(99));
+
+            bool permOk = pathA.Count == grid.Count && new HashSet<Point2i>(pathA).SetEquals(grid)
+                && pathB.Count == grid.Count && new HashSet<Point2i>(pathB).SetEquals(grid);
+
+            double adjThresh = 16.0 * 1.6;
+            int adjSteps = 0;
+            int dirChanges = 0;
+            double prevDx = 0.0, prevDy = 0.0;
+            bool hasPrevDir = false;
+
+            for (int i = 1; i < pathA.Count; i++)
+            {
+                double dx = pathA[i].X - pathA[i - 1].X;
+                double dy = pathA[i].Y - pathA[i - 1].Y;
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                if (d <= adjThresh) adjSteps++;
+                if (d > 1e-6)
+                {
+                    double ndx = dx / d;
+                    double ndy = dy / d;
+                    if (hasPrevDir && (ndx * prevDx + ndy * prevDy) < 0.75) dirChanges++;
+                    prevDx = ndx;
+                    prevDy = ndy;
+                    hasPrevDir = true;
+                }
+            }
+            double adjRatio = adjSteps / (double)(pathA.Count - 1);
+            bool diffSeeds = !pathA.SequenceEqual(pathB);
+
+            // kiem tra co it nhat 3 o o 25% cuoi duong nam ke ben vung 50% dau (to bu)
+            int firstHalfEnd = pathA.Count / 2;
+            int lastQuarterStart = (pathA.Count * 3) / 4;
+            int backfillHits = 0;
+            for (int i = lastQuarterStart; i < pathA.Count; i++)
+            {
+                Point2i tailPt = pathA[i];
+                for (int j = 0; j < firstHalfEnd; j++)
+                {
+                    double dx = tailPt.X - pathA[j].X;
+                    double dy = tailPt.Y - pathA[j].Y;
+                    if (Math.Sqrt(dx * dx + dy * dy) <= adjThresh)
+                    {
+                        backfillHits++;
+                        break;
+                    }
+                }
+            }
+
+            // kiem tra hieu nang vs 1500 diem chia lam 5 cum roi nhau
+            var multi = new List<Point2i>(1500);
+            for (int cl = 0; cl < 5; cl++)
+            {
+                int ox = (cl % 3) * 500;
+                int oy = (cl / 3) * 400;
+                for (int r = 0; r < 15; r++)
+                {
+                    for (int c = 0; c < 20; c++)
+                    {
+                        multi.Add(new Point2i(ox + c * 12, oy + r * 12));
+                    }
+                }
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var multiOut = PathOptimizer.SortOrganicBranching(multi, 12f, new Random(7));
+            sw.Stop();
+            bool multiOk = multiOut.Count == 1500 && new HashSet<Point2i>(multiOut).SetEquals(multi) && sw.ElapsedMilliseconds < 100;
+
+            bool ok = permOk && adjRatio >= 0.70 && dirChanges >= 15 && diffSeeds && backfillHits >= 3 && multiOk;
+            return (ok, $"Adj={adjRatio * 100:0.0}%, Turns={dirChanges}, Backfill={backfillHits}, DiffSeeds={diffSeeds}, Multi1500={sw.ElapsedMilliseconds}ms");
+        });
+
+        Check("RegionGeometry point-in-polygon, rasterize mask, simplify & padded bounding box", () =>
+        {
+            Point2i[] lPoly =
+            [
+                new(20, 20), new(120, 20), new(120, 70),
+                new(70, 70), new(70, 120), new(20, 120)
+            ];
+
+            bool inTop = RegionGeometry.PointInPolygon(100, 45, lPoly);
+            bool inLeg = RegionGeometry.PointInPolygon(45, 100, lPoly);
+            bool outCutout = !RegionGeometry.PointInPolygon(100, 100, lPoly);
+            bool onEdge = RegionGeometry.PointInPolygon(20, 60, lPoly);
+
+            bool[] mask = RegionGeometry.RasterizePolygonMask(140, 140, lPoly);
+            bool maskOk = mask[45 * 140 + 100] && mask[100 * 140 + 45] && !mask[100 * 140 + 100];
+
+            var noisyLine = new List<Point2i>
+            {
+                new(100, 100), new(102, 101), new(104, 101),
+                new(112, 105), new(113, 106), new(125, 120)
+            };
+            var simplified = RegionGeometry.SimplifyPolyline(noisyLine, 6.0);
+            bool simpOk = simplified.Count == 3 && simplified[0] == noisyLine[0] && simplified[^1] == noisyLine[^1];
+
+            GridRegion? built = RegionGeometry.BuildPolygonRegion(lPoly, RegionShapeMode.Polygon, new Rectangle(0, 0, 1920, 1080), padPx: 16);
+            bool buildOk = built is GridRegion r && r.HasPolygonMask && r.X == 4 && r.Y == 4 && r.Width == 133 && r.Height == 133 && r.PolygonRel![0] == new Point2i(16, 16);
+
+            bool ok = inTop && inLeg && outCutout && onEdge && maskOk && simpOk && buildOk;
+            return (ok, $"PiP=({inTop},{inLeg},{outCutout},{onEdge}), Mask={maskOk}, Simp={simplified.Count}, Built={buildOk}");
+        });
+
+        Check("GridAnalyzer concave L-shape PolygonRel filters outside dots & handles straddling painted cells", () =>
+        {
+            int w = 240, h = 200;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            var peach = WplacePalette.Colors[55].Color;
+
+            Point2i[] lPoly =
+            [
+                new(20, 20), new(220, 20), new(220, 100),
+                new(116, 100), new(116, 180), new(20, 180)
+            ];
+
+            var insideDots = new List<Point2i>(18);
+            // 12 cham trong canh tren-trai
+            for (int r = 0; r < 3; r++)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    int cx = 36 + c * 16;
+                    int cy = 36 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                    insideDots.Add(new Point2i(cx, cy));
+                }
+            }
+            // 4 cham trong canh tren-phai
+            for (int r = 0; r < 2; r++)
+            {
+                for (int c = 0; c < 2; c++)
+                {
+                    int cx = 164 + c * 16;
+                    int cy = 36 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                    insideDots.Add(new Point2i(cx, cy));
+                }
+            }
+            // 2 cham trong chan duoi-trai
+            for (int c = 0; c < 2; c++)
+            {
+                int cx = 36 + c * 16;
+                int cy = 132;
+                FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                insideDots.Add(new Point2i(cx, cy));
+            }
+
+            // 8 cham o goc khuyet ngoai da giac (phai bi loai bo hoan toan)
+            var outsideDots = new List<Point2i>(8);
+            for (int r = 0; r < 2; r++)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    int cx = 148 + c * 16;
+                    int cy = 132 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                    outsideDots.Add(new Point2i(cx, cy));
+                }
+            }
+
+            // 4 o da to 16x16 nam de len duong vien da giac (khong duoc nhan nham thanh cham nho)
+            var straddlingPainted = new List<Point2i> { new(116, 148), new(164, 100), new(20, 92), new(204, 20) };
+            foreach (Point2i sp in straddlingPainted)
+            {
+                FillRect(bgra, w, h, sp.X - 8, sp.Y - 8, 16, 16, peach);
+            }
+
+            using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            var region = new GridRegion(0, 0, w, h, lPoly, RegionShapeMode.Polygon);
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var res = GridAnalyzer.AnalyzeBuffer(bmp, bgra, w, h, w * 4, region, [peach], opts);
+
+            bool allInFound = insideDots.All(d => res.NeedRel.Any(p => Math.Abs(p.X - d.X) <= 2 && Math.Abs(p.Y - d.Y) <= 2));
+            bool noOutside = outsideDots.All(d => !res.NeedRel.Any(p => Math.Abs(p.X - d.X) <= 4 && Math.Abs(p.Y - d.Y) <= 4));
+            bool noStraddleFalse = straddlingPainted.All(d => !res.NeedRel.Any(p => Math.Abs(p.X - d.X) <= 10 && Math.Abs(p.Y - d.Y) <= 10));
+            bool ok = res.NeedRel.Count == 18 && allInFound && noOutside && noStraddleFalse;
+            return (ok, $"Need={res.NeedRel.Count}/18, AllIn={allInFound}, NoOut={noOutside}, NoStraddle={noStraddleFalse}");
+        });
+
+        Check("ColorScanner.ScanPaletteBreakdown respects PolygonRel and ignores colors outside polygon", () =>
+        {
+            int w = 240, h = 200;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            var peach = WplacePalette.Colors[55].Color;
+            var pink = WplacePalette.Colors[43].Color;
+
+            Point2i[] lPoly =
+            [
+                new(20, 20), new(220, 20), new(220, 100),
+                new(116, 100), new(116, 180), new(20, 180)
+            ];
+
+            // 9 cham peach nam ben trong da giac
+            for (int r = 0; r < 3; r++)
+            {
+                for (int c = 0; c < 3; c++)
+                {
+                    int cx = 36 + c * 16;
+                    int cy = 36 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                }
+            }
+
+            // 8 cham pink chi nam o phan khuyet ben ngoai da giac
+            for (int r = 0; r < 2; r++)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    int cx = 148 + c * 16;
+                    int cy = 132 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, pink);
+                }
+            }
+
+            var region = new GridRegion(0, 0, w, h, lPoly, RegionShapeMode.Polygon);
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var items = ColorScanner.ScanPaletteBreakdown(bgra, w, h, w * 4, region, opts);
+
+            bool ok = items.Count == 1 && items[0].Palette.Index == 55 && items[0].NeedCount == 9;
+            string summary = string.Join(", ", items.Select(x => $"{x.Palette.Name}:{x.NeedCount}"));
+            return (ok, $"Items=[{summary}]");
+        });
+
+        Check("PaletteBarDetector detects 2x32 Wplace menu with counter badges & rejects absent menu", () =>
+        {
+            int w = 1280, h = 720;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+
+            // ve nhieu pixel art o phan tren de gia lap ban do wplace that
+            for (int i = 0; i < 12; i++)
+            {
+                FillRect(bgra, w, h, 80 + i * 70, 90 + (i % 3) * 60, 48, 48, WplacePalette.Colors[(i * 5 + 3) % 63].Color);
+            }
+
+            // ve menu paint pixel 2x32 giong wplace that o phia duoi (tile 26x26, step 29px)
+            int startX = 160;
+            int row0Top = 580;
+            int row1Top = 610;
+            int tileSz = 26;
+            int step = 29;
+            var badgeBg = new RgbColor(246, 246, 248);
+            var darkBorder = new RgbColor(38, 42, 52);
+
+            FillRect(bgra, w, h, startX - 10, row0Top - 16, 32 * step + 140, 86, new RgbColor(242, 244, 248));
+            for (int idx = 0; idx < WplacePalette.Colors.Length; idx++)
+            {
+                int col = idx % 32;
+                int row = idx / 32;
+                int tx = startX + col * step;
+                int ty = row == 0 ? row0Top : row1Top;
+                FillRect(bgra, w, h, tx - 1, ty - 1, tileSz + 2, tileSz + 2, darkBorder);
+                FillRect(bgra, w, h, tx, ty, tileSz, tileSz, WplacePalette.Colors[idx].Color);
+                // badge dem so pixel nam o goc tren-phai moi o mau
+                FillRect(bgra, w, h, tx + 10, ty + 2, 14, 9, badgeBg);
+            }
+            // o thu 64 (cot 31 hang 1) la o caro trong suot
+            FillRect(bgra, w, h, startX + 31 * step, row1Top, tileSz, tileSz, new RgbColor(225, 225, 228));
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            PaletteBarLayout? layout = PaletteBarDetector.DetectInBuffer(bgra, w, h, w * 4);
+            sw.Stop();
+
+            int[] checkIndices = [0, 5, 8, 31, 32, 43, 55, 62];
+            bool layoutOk = layout is not null && layout.MatchedTiles >= 60 && sw.ElapsedMilliseconds < 120;
+            bool centersOk = layoutOk && checkIndices.All(idx =>
+            {
+                int col = idx % 32;
+                int row = idx / 32;
+                double trueX = startX + col * step + (tileSz - 1) * 0.5;
+                double trueY = (row == 0 ? row0Top : row1Top) + (tileSz - 1) * 0.5;
+                Point2i got = layout!.GetTileCenter(idx);
+                bool close = Math.Abs(got.X - trueX) <= 3.0 && Math.Abs(got.Y - trueY) <= 3.0;
+                bool verified = PaletteBarDetector.VerifyTileColor(bgra, w, h, w * 4, layout, idx);
+                return close && verified;
+            });
+
+            // kiem tra khong nhan nham khi khong co menu
+            byte[] noMenu = CreateCanvas(800, 480, 248, 244, 240);
+            FillRect(noMenu, 800, 480, 100, 100, 40, 40, WplacePalette.Colors[8].Color);
+            FillRect(noMenu, 800, 480, 400, 100, 40, 40, WplacePalette.Colors[31].Color);
+            bool absentIsNull = PaletteBarDetector.DetectInBuffer(noMenu, 800, 480, 800 * 4) is null;
+
+            bool ok = layoutOk && centersOk && absentIsNull;
+            return (ok, $"Matched={layout?.MatchedTiles ?? 0}/63, Step={layout?.StepX ?? 0:0.00}, Elapsed={sw.ElapsedMilliseconds}ms, AbsentNull={absentIsNull}");
+        });
+
+        Check("PaletteBarDetector wrapped 4x16 layout fallback detects & verifies all rows incl White", () =>
+        {
+            int w = 960, h = 720;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+
+            // ve nhieu khoi mau lon o phan tren de gia lap tranh ban do wplace
+            for (int i = 0; i < 10; i++)
+            {
+                FillRect(bgra, w, h, 60 + i * 80, 60 + (i % 3) * 70, 50, 50, WplacePalette.Colors[(i * 7 + 2) % 63].Color);
+            }
+
+            // ve menu paint pixel bi gap thanh 4 hang x 16 cot khi chia doi cua so trinh duyet
+            int startX = 210;
+            int topY = 470;
+            int tileSz = 26;
+            int stepX = 30;
+            int stepY = 32;
+            var badgeBg = new RgbColor(246, 246, 248);
+            var darkBorder = new RgbColor(38, 42, 52);
+
+            FillRect(bgra, w, h, startX - 12, topY - 12, 16 * stepX + 120, 4 * stepY + 24, new RgbColor(242, 244, 248));
+            for (int idx = 0; idx < WplacePalette.Colors.Length; idx++)
+            {
+                int row = idx / 16;
+                int col = idx % 16;
+                int tx = startX + col * stepX;
+                int ty = topY + row * stepY;
+                FillRect(bgra, w, h, tx - 1, ty - 1, tileSz + 2, tileSz + 2, darkBorder);
+                FillRect(bgra, w, h, tx, ty, tileSz, tileSz, WplacePalette.Colors[idx].Color);
+                // badge dem pixel che phan tren moi o
+                FillRect(bgra, w, h, tx + 9, ty + 2, 15, 9, badgeBg);
+            }
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            PaletteBarLayout? layout = PaletteBarDetector.DetectInBuffer(bgra, w, h, w * 4);
+            sw.Stop();
+
+            int[] checkIndices = [0, 5, 8, 15, 16, 31, 32, 43, 55, 62];
+            bool kindOk = layout is not null && layout.LayoutKind == "Wrapped" && layout.MatchedTiles >= 58 && sw.ElapsedMilliseconds < 120;
+            bool centersOk = kindOk && checkIndices.All(idx =>
+            {
+                int row = idx / 16;
+                int col = idx % 16;
+                double trueX = startX + col * stepX + (tileSz - 1) * 0.5;
+                double trueY = topY + row * stepY + (tileSz - 1) * 0.5;
+                if (!layout!.TryGetTileCenter(idx, out Point2i got)) return false;
+                bool close = Math.Abs(got.X - trueX) <= 4.0 && Math.Abs(got.Y - trueY) <= 8.0;
+                bool verified = PaletteBarDetector.VerifyTileColor(bgra, w, h, w * 4, layout, idx);
+                return close && verified;
+            });
+
+            return (kindOk && centersOk, $"Kind={layout?.LayoutKind ?? "null"}, Matched={layout?.MatchedTiles ?? 0}/63, Step={layout?.StepX ?? 0:0.00}, Elapsed={sw.ElapsedMilliseconds}ms");
+        });
+
+        Check("ColorScanner.ScanPaletteTasks consensus pitch extracts multi-color & isolated 1-dot task", () =>
+        {
+            int w = 420, h = 220;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            var peach = WplacePalette.Colors[55].Color;
+            var pink = WplacePalette.Colors[43].Color;
+            var cyan = WplacePalette.Colors[28].Color;
+            var white = WplacePalette.Colors[5].Color;
+
+            // 12 cham peach + 3 o peach da to 16x16
+            for (int r = 0; r < 2; r++)
+            {
+                for (int c = 0; c < 6; c++)
+                {
+                    int cx = 32 + c * 16;
+                    int cy = 32 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                }
+            }
+            for (int c = 0; c < 3; c++)
+            {
+                FillRect(bgra, w, h, 176 + c * 32 - 8, 24, 16, 16, peach);
+            }
+
+            // 6 cham pink
+            for (int c = 0; c < 6; c++)
+            {
+                FillRect(bgra, w, h, 32 + c * 16 - 4, 80 - 4, 8, 8, pink);
+            }
+
+            // 4 cham cyan
+            for (int c = 0; c < 4; c++)
+            {
+                FillRect(bgra, w, h, 32 + c * 16 - 4, 112 - 4, 8, 8, cyan);
+            }
+
+            // 1 cham white don le duy nhat (can dung consensus pitch 16px)
+            FillRect(bgra, w, h, 240 - 4, 144 - 4, 8, 8, white);
+
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var tasks = ColorScanner.ScanPaletteTasks(bgra, w, h, w * 4, new GridRegion(0, 0, w, h), opts);
+
+            var byIdx = tasks.ToDictionary(t => t.Palette.Index);
+            bool countOk = tasks.Count == 4
+                && byIdx.ContainsKey(55) && byIdx[55].NeedAbs.Count == 12
+                && byIdx.ContainsKey(43) && byIdx[43].NeedAbs.Count == 6
+                && byIdx.ContainsKey(28) && byIdx[28].NeedAbs.Count == 4
+                && byIdx.ContainsKey(5) && byIdx[5].NeedAbs.Count == 1
+                && Math.Abs(byIdx[5].Pitch - 16f) < 1.0f;
+
+            string summary = string.Join(", ", tasks.Select(t => $"{t.Palette.Name}:{t.NeedAbs.Count}(p={t.Pitch:0.0})"));
+            return (countOk, $"Tasks=[{summary}]");
+        });
+
+        Check("ClickEngine anti-double-click guard prevents rapid close clicks on zoomed-out 5px grid", () =>
+        {
+            var grid = new List<Point2i>(36);
+            for (int r = 0; r < 6; r++)
+            {
+                for (int c = 0; c < 6; c++)
+                {
+                    grid.Add(new Point2i(300 + c * 5, 300 + r * 5));
+                }
+            }
+
+            var work = PathOptimizer.Optimize(grid, PathMode.Serpentine, 5f, 300f);
+            const int safeBox = 14;
+            int swaps = 0;
+            int safeSteps = 0;
+            int waitFallbacks = 0;
+
+            for (int i = 1; i < work.Count; i++)
+            {
+                Point2i prev = work[i - 1];
+                if (ClickEngine.IsDoubleClickRisk(prev, work[i], safeBox))
+                {
+                    int swapIdx = ClickEngine.FindSafeLookaheadIndex(work, i, prev, safeBox);
+                    if (swapIdx > i)
+                    {
+                        (work[i], work[swapIdx]) = (work[swapIdx], work[i]);
+                        swaps++;
+                        safeSteps++;
+                    }
+                    else
+                    {
+                        waitFallbacks++;
+                    }
+                }
+                else
+                {
+                    safeSteps++;
+                }
+            }
+
+            bool permOk = work.Count == 36 && new HashSet<Point2i>(work).SetEquals(grid);
+            double zeroWaitRatio = safeSteps / (double)(work.Count - 1);
+            bool ok = permOk && zeroWaitRatio >= 0.90 && swaps >= 10 && waitFallbacks <= 4;
+            return (ok, $"Safe={safeSteps}/35 ({zeroWaitRatio * 100:0.0}%), Swaps={swaps}, WaitFallbacks={waitFallbacks}");
+        });
+
+        Check("ColorScanner.ScanPaletteTasks catches slightly shifted/AA'd colors even with many exact White hits", () =>
+        {
+            int w = 460, h = 240;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            var exactWhite = WplacePalette.Colors[5].Color;
+            var shiftedPeach = new RgbColor(245, 180, 123);     // lech nhe khoi Peach (248,178,119)
+            var shiftedLightPink = new RgbColor(240, 145, 172); // lech nhe khoi Light Pink (243,141,169)
+            var shiftedCyan = new RgbColor(102, 244, 239);      // lech nhe khoi Cyan (96,247,242)
+
+            // 10 cham trang chuan RGB (> 16 exact hits, tung khien phien ban cu bo qua nhanh du phong)
+            for (int r = 0; r < 2; r++)
+            {
+                for (int c = 0; c < 5; c++)
+                {
+                    int cx = 32 + c * 16;
+                    int cy = 32 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, exactWhite);
+                }
+            }
+
+            // 8 cham peach bi lech mau nhe (0 pixel khop RGB tuyet doi)
+            for (int c = 0; c < 8; c++)
+            {
+                FillRect(bgra, w, h, 32 + c * 16 - 4, 80 - 4, 8, 8, shiftedPeach);
+            }
+
+            // 6 cham light pink bi lech mau nhe
+            for (int c = 0; c < 6; c++)
+            {
+                FillRect(bgra, w, h, 32 + c * 16 - 4, 112 - 4, 8, 8, shiftedLightPink);
+            }
+
+            // 3 cham cyan bi lech mau nhe
+            for (int c = 0; c < 3; c++)
+            {
+                FillRect(bgra, w, h, 32 + c * 16 - 4, 144 - 4, 8, 8, shiftedCyan);
+            }
+
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var tasks = ColorScanner.ScanPaletteTasks(bgra, w, h, w * 4, new GridRegion(0, 0, w, h), opts);
+            sw.Stop();
+
+            var byIdx = tasks.ToDictionary(t => t.Palette.Index);
+            bool ok = tasks.Count == 4
+                && byIdx.ContainsKey(5) && byIdx[5].NeedAbs.Count == 10
+                && byIdx.ContainsKey(55) && byIdx[55].NeedAbs.Count == 8
+                && byIdx.ContainsKey(44) && byIdx[44].NeedAbs.Count == 6
+                && byIdx.ContainsKey(28) && byIdx[28].NeedAbs.Count == 3
+                && sw.ElapsedMilliseconds < 150;
+
+            string summary = string.Join(", ", tasks.Select(t => $"{t.Palette.Name}:{t.NeedAbs.Count}"));
+            return (ok, $"Tasks=[{summary}], Elapsed={sw.ElapsedMilliseconds}ms");
+        });
+
+        Check("ColorScanner joint multi-color lattice recovers sparse-color dots & rejects off-grid noise", () =>
+        {
+            int w = 440, h = 240;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            var peach = WplacePalette.Colors[55].Color;
+            var pink = WplacePalette.Colors[43].Color;
+
+            // 24 cham peach tao luoi chuan 16px
+            for (int r = 0; r < 3; r++)
+            {
+                for (int c = 0; c < 8; c++)
+                {
+                    int cx = 32 + c * 16;
+                    int cy = 32 + r * 16;
+                    FillRect(bgra, w, h, cx - 4, cy - 4, 8, 8, peach);
+                }
+            }
+
+            // 7 cham pink thưa dung luoi 16px (gom 1 cham rung nhe 1px) + 2 o da to 16x16 + 1 hat nhieu lech luoi 7px
+            (int X, int Y)[] pinkDots =
+            [
+                (32, 112), (96, 112), (144, 128), (224, 128),
+                (48, 160), (176, 160), (257, 176)
+            ];
+            foreach (var (px, py) in pinkDots)
+            {
+                FillRect(bgra, w, h, px - 4, py - 4, 8, 8, pink);
+            }
+            // 2 o pink da to kin 16x16
+            FillRect(bgra, w, h, 320 - 8, 112 - 8, 16, 16, pink);
+            FillRect(bgra, w, h, 368 - 8, 112 - 8, 16, 16, pink);
+            // 1 nhieu pink lech khoi luoi chung 7px (phai bi loai)
+            FillRect(bgra, w, h, 119 - 3, 167 - 3, 6, 6, pink);
+
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var tasks = ColorScanner.ScanPaletteTasks(bgra, w, h, w * 4, new GridRegion(0, 0, w, h), opts);
+            var byIdx = tasks.ToDictionary(t => t.Palette.Index);
+
+            bool peachOk = byIdx.ContainsKey(55) && byIdx[55].NeedAbs.Count == 24;
+            bool pinkOk = byIdx.ContainsKey(43) && byIdx[43].NeedAbs.Count == 7;
+            string summary = string.Join(", ", tasks.Select(t => $"{t.Palette.Name}:{t.NeedAbs.Count}(p={t.Pitch:0.0})"));
+            return (peachOk && pinkOk, $"Tasks=[{summary}]");
         });
 
         Console.WriteLine($"Summary: {passed} passed, {failed} failed.");
