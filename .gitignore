@@ -15,7 +15,3 @@ rhythm_profile.json
 Thumbs.db
 .DS_Store
 
-# Local personal overlay templates
-*.wplace
-template ảnh/
-
