@@ -1822,6 +1822,151 @@ public static class SelfTest
             return (peachOk && pinkOk, $"Tasks=[{summary}]");
         });
 
+        Check("PaletteCalibrator auto-detects color-shifted PC (Night Light/ICC), saves palette_data.json & scans accurately", () =>
+        {
+            static RgbColor ShiftWarm(RgbColor c) => new(
+                c.R,
+                (byte)Math.Clamp((int)Math.Round(c.G * 0.92), 0, 255),
+                (byte)Math.Clamp((int)Math.Round(c.B * 0.80), 0, 255));
+
+            string tempPath = Path.Combine(Path.GetTempPath(), $"wplace_pal_test_{Guid.NewGuid():N}.json");
+            try
+            {
+                // 1. tao anh man hinh may bi am vang (Night Light / ICC khac sRGB) co menu 2x32 + badge trang
+                int w = 1280, h = 720;
+                byte[] menuBg = CreateCanvas(w, h, 240, 224, 194);
+                int startX = 160, row0Top = 580, row1Top = 610, tileSz = 26, step = 29;
+                var darkBorder = ShiftWarm(new RgbColor(38, 42, 52));
+                var badgeBg = ShiftWarm(new RgbColor(246, 246, 248));
+
+                for (int idx = 0; idx < WplacePalette.DefaultColors.Length; idx++)
+                {
+                    int col = idx % 32;
+                    int row = idx / 32;
+                    int tx = startX + col * step;
+                    int ty = row == 0 ? row0Top : row1Top;
+                    FillRect(menuBg, w, h, tx - 1, ty - 1, tileSz + 2, tileSz + 2, darkBorder);
+                    FillRect(menuBg, w, h, tx, ty, tileSz, tileSz, ShiftWarm(WplacePalette.DefaultColors[idx].Color));
+                    FillRect(menuBg, w, h, tx + 10, ty + 2, 14, 9, badgeBg);
+                }
+
+                PaletteProfile? prof = PaletteCalibrator.DetectAndCalibrateInBuffer(menuBg, w, h, w * 4);
+                if (prof is null)
+                {
+                    return (false, "DetectAndCalibrateInBuffer returned null on warm-shifted 2x32 menu");
+                }
+
+                prof.Save(tempPath);
+                bool loadedOk = WplacePalette.LoadCalibrationFromDisk(tempPath);
+
+                // 2. tao vung ve cung bi am vang gom Peach:8, Pink:6, White:4 tren nen dat #F8F4F0 am vang
+                int cw = 360, ch = 180;
+                RgbColor shiftedLand = ShiftWarm(WplacePalette.DefaultWhiteMapBackgrounds[0]);
+                byte[] canvas = CreateCanvas(cw, ch, shiftedLand.R, shiftedLand.G, shiftedLand.B);
+                RgbColor sPeach = ShiftWarm(WplacePalette.DefaultColors[55].Color);
+                RgbColor sPink = ShiftWarm(WplacePalette.DefaultColors[43].Color);
+                RgbColor sWhite = ShiftWarm(WplacePalette.DefaultColors[5].Color);
+
+                for (int c = 0; c < 8; c++) FillRect(canvas, cw, ch, 32 + c * 16 - 4, 32 - 4, 8, 8, sPeach);
+                for (int c = 0; c < 6; c++) FillRect(canvas, cw, ch, 32 + c * 16 - 4, 64 - 4, 8, 8, sPink);
+                for (int c = 0; c < 4; c++) FillRect(canvas, cw, ch, 32 + c * 16 - 4, 96 - 4, 8, 8, sWhite);
+
+                var opts = new ScanOptions { Tolerance = 5f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+                var tasks = ColorScanner.ScanPaletteTasks(canvas, cw, ch, cw * 4, new GridRegion(0, 0, cw, ch), opts);
+                var byIdx = tasks.ToDictionary(t => t.Palette.Index);
+
+                bool countsOk = loadedOk && tasks.Count == 3
+                    && byIdx.ContainsKey(55) && byIdx[55].NeedAbs.Count == 8
+                    && byIdx.ContainsKey(43) && byIdx[43].NeedAbs.Count == 6
+                    && byIdx.ContainsKey(5) && byIdx[5].NeedAbs.Count == 4;
+
+                return (countsOk, $"AvgDE={prof.AvgDeltaEFromDefault:0.0}, Tasks={tasks.Count}/3, Loaded={loadedOk}");
+            }
+            finally
+            {
+                WplacePalette.ResetToDefault();
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+        });
+
+        Check("PaletteCalibrator CalibrateFromDraggedBox trims loose panel padding on 4x16 menu with badges", () =>
+        {
+            int pad = 12;
+            int stepX = 28, stepY = 30, tileSz = 24;
+            int gridW = 16 * stepX - (stepX - tileSz);
+            int gridH = 4 * stepY - (stepY - tileSz);
+            int w = gridW + pad * 2;
+            int h = gridH + pad * 2;
+            byte[] bgra = CreateCanvas(w, h, 242, 244, 248);
+
+            var badgeBg = new RgbColor(246, 246, 248);
+            for (int idx = 0; idx < WplacePalette.DefaultColors.Length; idx++)
+            {
+                int r = idx / 16;
+                int c = idx % 16;
+                int tx = pad + c * stepX;
+                int ty = pad + r * stepY;
+                FillRect(bgra, w, h, tx, ty, tileSz, tileSz, WplacePalette.DefaultColors[idx].Color);
+                FillRect(bgra, w, h, tx + 9, ty + 2, 13, 8, badgeBg);
+            }
+
+            PaletteProfile? prof = PaletteCalibrator.CalibrateFromDraggedBox(bgra, w, h, w * 4, 4, 16);
+            if (prof is null || prof.HexColors.Length != 63)
+            {
+                return (false, "CalibrateFromDraggedBox returned null");
+            }
+
+            int exactMatches = 0;
+            for (int i = 0; i < 63; i++)
+            {
+                if (PaletteProfile.TryParseHex(prof.HexColors[i], out RgbColor got))
+                {
+                    RgbColor exp = WplacePalette.DefaultColors[i].Color;
+                    if (Math.Abs(got.R - exp.R) <= 2 && Math.Abs(got.G - exp.G) <= 2 && Math.Abs(got.B - exp.B) <= 2)
+                    {
+                        exactMatches++;
+                    }
+                }
+            }
+
+            bool ok = exactMatches == 63 && prof.AvgDeltaEFromDefault < 1.0;
+            return (ok, $"Exact63={exactMatches}/63, AvgDE={prof.AvgDeltaEFromDefault:0.00}");
+        });
+
+        Check("PaletteBarDetector detects active blue Eye toggle and ignores focus-ring OFF button", () =>
+        {
+            int w = 220, h = 48;
+            var focusBlue = new RgbColor(0, 105, 255);
+            var greyFill = new RgbColor(228, 234, 244);
+            var darkIcon = new RgbColor(52, 68, 94);
+            var whiteIcon = new RgbColor(255, 255, 255);
+
+            // truong hop 1: nut tat chi co vien focus xanh ben ngoai -> khong duoc nhan nham
+            byte[] offBuf = CreateCanvas(w, h, 248, 250, 252);
+            FillRect(offBuf, w, h, 30, 12, 24, 24, focusBlue);
+            FillRect(offBuf, w, h, 32, 14, 20, 20, greyFill);
+            FillRect(offBuf, w, h, 37, 22, 10, 4, darkIcon);
+            Point2i? offRes = PaletteBarDetector.FindActivePaintedMarkerToggleInBuffer(offBuf, w, h, w * 4, 20.0);
+
+            // truong hop 2: co nut bat to nen xanh dam #0069ff vs bieu tuong mat trang -> phai bat dung tam
+            byte[] onBuf = CreateCanvas(w, h, 248, 250, 252);
+            FillRect(onBuf, w, h, 30, 12, 24, 24, focusBlue);
+            FillRect(onBuf, w, h, 32, 14, 20, 20, greyFill);
+            FillRect(onBuf, w, h, 37, 22, 10, 4, darkIcon);
+
+            int ax = 90, ay = 14, asz = 18;
+            FillRect(onBuf, w, h, ax, ay, asz, asz, focusBlue);
+            FillRect(onBuf, w, h, ax + 4, ay + 7, 10, 4, whiteIcon);
+            FillRect(onBuf, w, h, ax + 7, ay + 6, 4, 6, whiteIcon);
+            Point2i? onRes = PaletteBarDetector.FindActivePaintedMarkerToggleInBuffer(onBuf, w, h, w * 4, 20.0);
+
+            bool ok = offRes is null
+                && onRes is Point2i p
+                && Math.Abs(p.X - (ax + asz / 2)) <= 1
+                && Math.Abs(p.Y - (ay + asz / 2)) <= 1;
+            return (ok, $"Off={offRes?.ToString() ?? "null"}, On={onRes?.ToString() ?? "null"}");
+        });
+
         Console.WriteLine($"Summary: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
     }

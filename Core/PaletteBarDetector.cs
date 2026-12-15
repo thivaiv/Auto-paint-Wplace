@@ -60,22 +60,45 @@ public static class PaletteBarDetector
         public CandTile ToImmutable() => new(PalIdx, MinX, MaxX, MinY, MaxY, RunCount);
     }
 
-    // cac cap mau neo hang 0 co do bao hoa cao de bat dinh khoang cach stepX
-    private static readonly (int ColA, RgbColor ColorA, int ColB, RgbColor ColorB)[] Row0AnchorPairs =
-    [
-        (8, WplacePalette.Colors[8].Color, 31, WplacePalette.Colors[31].Color),   // red .. blue
-        (8, WplacePalette.Colors[8].Color, 21, WplacePalette.Colors[21].Color),   // red .. dark green
-        (11, WplacePalette.Colors[11].Color, 28, WplacePalette.Colors[28].Color), // orange .. cyan
-        (13, WplacePalette.Colors[13].Color, 31, WplacePalette.Colors[31].Color)  // yellow .. blue
-    ];
-
     private static readonly int[] Row0RefineCols = [6, 8, 11, 13, 21, 31];
     private static readonly int[] Row1RefineCols = [32, 34, 39, 43, 48, 55];
 
-    // bang tra 32768 mau luong tu hoa 5-bit/kenh cho buoc do tu do
-    private static readonly byte[] QuantizedLut = BuildQuantizedLut();
+    // bang tra 32768 mau luong tu hoa 5-bit/kenh cho buoc do tu do (cap nhat theo palette version)
+    private static readonly object LutLock = new();
+    private static int _lutVersion = -1;
+    private static byte[]? _quantizedLut;
 
-    private static byte[] BuildQuantizedLut()
+    private static (int ColA, RgbColor ColorA, int ColB, RgbColor ColorB)[] GetAnchorPairs(PaletteColor[] palette) =>
+    [
+        (8, palette[8].Color, 31, palette[31].Color),
+        (8, palette[8].Color, 21, palette[21].Color),
+        (11, palette[11].Color, 28, palette[28].Color),
+        (13, palette[13].Color, 31, palette[31].Color)
+    ];
+
+    private static byte[] GetQuantizedLut()
+    {
+        int ver = WplacePalette.Version;
+        byte[]? cached = _quantizedLut;
+        if (cached is not null && _lutVersion == ver)
+        {
+            return cached;
+        }
+
+        lock (LutLock)
+        {
+            ver = WplacePalette.Version;
+            if (_quantizedLut is not null && _lutVersion == ver)
+            {
+                return _quantizedLut;
+            }
+            _quantizedLut = BuildQuantizedLut(WplacePalette.Colors, WplacePalette.WhiteMapBackgrounds);
+            _lutVersion = ver;
+            return _quantizedLut;
+        }
+    }
+
+    private static byte[] BuildQuantizedLut(PaletteColor[] palette, RgbColor[] whiteBgs)
     {
         var lut = new byte[32768];
         Array.Fill(lut, (byte)255);
@@ -93,7 +116,7 @@ public static class PaletteBarDetector
 
                     // bo qua nen gan trang/ban do va xam nhat de tranh bat nham nen trinh duyet
                     bool skipBg = false;
-                    foreach (RgbColor bg in WplacePalette.WhiteMapBackgrounds)
+                    foreach (RgbColor bg in whiteBgs)
                     {
                         if (ManhattanDist(probe, bg) <= 24)
                         {
@@ -105,10 +128,10 @@ public static class PaletteBarDetector
 
                     int bestIdx = -1;
                     int bestD = int.MaxValue;
-                    for (int i = 0; i < WplacePalette.Colors.Length; i++)
+                    for (int i = 0; i < palette.Length; i++)
                     {
                         if (i == 5) continue; // bo qua trang vi trung nen ui trang
-                        int d = ManhattanDist(probe, WplacePalette.Colors[i].Color);
+                        int d = ManhattanDist(probe, palette[i].Color);
                         if (d < bestD)
                         {
                             bestD = d;
@@ -189,7 +212,7 @@ public static class PaletteBarDetector
         }
 
         // buoc 1: do nhanh bo cuc chuan 2x32
-        PaletteBarLayout? exact2x32 = DetectStandard2x32(bgra, width, height, stride);
+        PaletteBarLayout? exact2x32 = DetectStandard2x32(bgra, width, height, stride, WplacePalette.Colors, 55, 65, 12f);
         if (exact2x32 is not null)
         {
             return exact2x32;
@@ -199,22 +222,48 @@ public static class PaletteBarDetector
         return DetectWrappedGridInBuffer(bgra, width, height, stride);
     }
 
-    private static PaletteBarLayout? DetectStandard2x32(byte[] bgra, int width, int height, int stride)
+    // che do do noi nguong danh rieng cho buoc hieu chuan lan dau tren may lech ICC / Night Light manh
+    public static PaletteBarLayout? DetectForCalibrationInBuffer(byte[] bgra, int width, int height, int stride)
+    {
+        if (width < 200 || height < 80 || bgra.Length < height * stride)
+        {
+            return null;
+        }
+
+        PaletteBarLayout? tight = DetectInBuffer(bgra, width, height, stride);
+        if (tight is not null)
+        {
+            return tight;
+        }
+
+        PaletteBarLayout? wide = DetectStandard2x32(bgra, width, height, stride, WplacePalette.DefaultColors, 115, 130, 24f);
+        if (wide is not null)
+        {
+            return wide;
+        }
+
+        return DetectStandard2x32(bgra, width, height, stride, WplacePalette.Colors, 115, 130, 24f);
+    }
+
+    private static PaletteBarLayout? DetectStandard2x32(
+        byte[] bgra, int width, int height, int stride,
+        PaletteColor[] palette, int anchorMaxManh, int rowMaxManh, float rowMaxDe)
     {
         if (width < 320) return null;
 
+        var anchorPairs = GetAnchorPairs(palette);
         var runsA = new List<double>(8);
         var runsB = new List<double>(8);
 
         for (int y = height - 16; y >= 8; y -= 2)
         {
-            for (int pIdx = 0; pIdx < Row0AnchorPairs.Length; pIdx++)
+            for (int pIdx = 0; pIdx < anchorPairs.Length; pIdx++)
             {
-                var anchor = Row0AnchorPairs[pIdx];
-                FindAnchorRunsOnRow(bgra, width, stride, y, anchor.ColorA, 55, runsA);
+                var anchor = anchorPairs[pIdx];
+                FindAnchorRunsOnRow(bgra, width, stride, y, anchor.ColorA, anchorMaxManh, runsA);
                 if (runsA.Count == 0) continue;
 
-                FindAnchorRunsOnRow(bgra, width, stride, y, anchor.ColorB, 55, runsB);
+                FindAnchorRunsOnRow(bgra, width, stride, y, anchor.ColorB, anchorMaxManh, runsB);
                 if (runsB.Count == 0) continue;
 
                 int colSpan = anchor.ColB - anchor.ColA;
@@ -232,7 +281,7 @@ public static class PaletteBarDetector
                         double x0 = xA - anchor.ColA * stepX;
                         if (x0 < 2.0 || x0 + 31.0 * stepX >= width - 2.0) continue;
 
-                        int r0Matches = CountRowMatches(bgra, width, height, stride, x0, stepX, y, rowIdx: 0);
+                        int r0Matches = CountRowMatches(bgra, width, height, stride, x0, stepX, y, 0, palette, rowMaxManh, rowMaxDe);
                         if (r0Matches < 24) continue;
 
                         int y1Min = (int)Math.Floor(y + stepX * 0.65);
@@ -242,7 +291,7 @@ public static class PaletteBarDetector
 
                         for (int y1 = y1Min; y1 <= y1Max; y1 += 2)
                         {
-                            int r1 = CountRowMatches(bgra, width, height, stride, x0, stepX, y1, rowIdx: 1);
+                            int r1 = CountRowMatches(bgra, width, height, stride, x0, stepX, y1, 1, palette, rowMaxManh, rowMaxDe);
                             if (r1 > bestR1Matches)
                             {
                                 bestR1Matches = r1;
@@ -252,15 +301,15 @@ public static class PaletteBarDetector
 
                         if (bestR1Matches >= 23 && (r0Matches + bestR1Matches) >= 50 && bestY1 > y)
                         {
-                            double refinedRow0Y = RefineRowCenterY(bgra, width, height, stride, x0, stepX, y, Row0RefineCols, stepX);
-                            double refinedRow1Y = RefineRowCenterY(bgra, width, height, stride, x0, stepX, bestY1, Row1RefineCols, stepX);
-                            var (refX0, refStepX) = RefineHorizontalGrid(bgra, width, height, stride, x0, stepX, refinedRow0Y, refinedRow1Y);
+                            double refinedRow0Y = RefineRowCenterY(bgra, width, height, stride, x0, stepX, y, Row0RefineCols, stepX, palette, rowMaxManh);
+                            double refinedRow1Y = RefineRowCenterY(bgra, width, height, stride, x0, stepX, bestY1, Row1RefineCols, stepX, palette, rowMaxManh);
+                            var (refX0, refStepX) = RefineHorizontalGrid(bgra, width, height, stride, x0, stepX, refinedRow0Y, refinedRow1Y, palette, rowMaxManh);
 
-                            int totalMatched = CountRowMatches(bgra, width, height, stride, refX0, refStepX, (int)Math.Round(refinedRow0Y), 0)
-                                + CountRowMatches(bgra, width, height, stride, refX0, refStepX, (int)Math.Round(refinedRow1Y), 1);
+                            int totalMatched = CountRowMatches(bgra, width, height, stride, refX0, refStepX, (int)Math.Round(refinedRow0Y), 0, palette, rowMaxManh, rowMaxDe)
+                                + CountRowMatches(bgra, width, height, stride, refX0, refStepX, (int)Math.Round(refinedRow1Y), 1, palette, rowMaxManh, rowMaxDe);
 
-                            var centers = new Dictionary<int, Point2i>(WplacePalette.Colors.Length);
-                            for (int idx = 0; idx < WplacePalette.Colors.Length; idx++)
+                            var centers = new Dictionary<int, Point2i>(palette.Length);
+                            for (int idx = 0; idx < palette.Length; idx++)
                             {
                                 int col = idx % 32;
                                 int row = idx / 32;
@@ -282,6 +331,7 @@ public static class PaletteBarDetector
     // do tu do cho cac bo cuc menu bi xuong dong (4x16, 3x22, 8x8) hoac dang bat loc mau
     private static PaletteBarLayout? DetectWrappedGridInBuffer(byte[] bgra, int width, int height, int stride)
     {
+        byte[] qLut = GetQuantizedLut();
         var active = new List<MutableTile>(64);
         var finished = new List<CandTile>(256);
 
@@ -339,7 +389,7 @@ public static class PaletteBarDetector
             {
                 int px = rowBase + x * 4;
                 int lutKey = ((bgra[px + 2] >> 3) << 10) | ((bgra[px + 1] >> 3) << 5) | (bgra[px] >> 3);
-                byte hit = QuantizedLut[lutKey];
+                byte hit = qLut[lutKey];
                 int palIdx = hit == 255 ? -1 : hit;
 
                 if (palIdx == runPal) continue;
@@ -648,7 +698,9 @@ public static class PaletteBarDetector
         }
     }
 
-    private static int CountRowMatches(byte[] bgra, int width, int height, int stride, double x0, double stepX, int yCenter, int rowIdx)
+    private static int CountRowMatches(
+        byte[] bgra, int width, int height, int stride, double x0, double stepX, int yCenter, int rowIdx,
+        PaletteColor[] palette, int rowMaxManh, float rowMaxDe)
     {
         int startIdx = rowIdx * 32;
         int endIdx = rowIdx == 0 ? 32 : 63; // bo o cuoi hang 1 (trong suot)
@@ -658,7 +710,7 @@ public static class PaletteBarDetector
         {
             int col = idx % 32;
             int cx = (int)Math.Round(x0 + col * stepX);
-            RgbColor expected = WplacePalette.Colors[idx].Color;
+            RgbColor expected = palette[idx].Color;
 
             bool hit = false;
             for (int dy = -1; dy <= 1 && !hit; dy++)
@@ -672,7 +724,7 @@ public static class PaletteBarDetector
                     if ((uint)pxX >= (uint)width) continue;
                     int px = rowBase + pxX * 4;
                     var c = new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]);
-                    if (ManhattanDist(c, expected) <= 65 || ColorMath.DeltaE2000(c, expected) <= 12f)
+                    if (ManhattanDist(c, expected) <= rowMaxManh || ColorMath.DeltaE2000(c, expected) <= rowMaxDe)
                     {
                         hit = true;
                         break;
@@ -688,7 +740,8 @@ public static class PaletteBarDetector
 
     private static double RefineRowCenterY(
         byte[] bgra, int width, int height, int stride,
-        double x0, double stepX, int seedY, int[] palIndices, double estSize)
+        double x0, double stepX, int seedY, int[] palIndices, double estSize,
+        PaletteColor[] palette, int rowMaxManh)
     {
         var centers = new List<double>(palIndices.Length);
         int maxHalf = Math.Max(12, (int)Math.Ceiling(estSize * 0.75));
@@ -698,7 +751,7 @@ public static class PaletteBarDetector
         {
             int col = idx % 32;
             int sx = Math.Clamp((int)Math.Round(x0 + col * stepX) + leftBias, 0, width - 1);
-            RgbColor target = WplacePalette.Colors[idx].Color;
+            RgbColor target = palette[idx].Color;
 
             // tim diem y ben trong o (tranh badge trang goc tren)
             int hitY = -1;
@@ -708,7 +761,7 @@ public static class PaletteBarDetector
                 if ((uint)cy >= (uint)height) continue;
                 int px = cy * stride + sx * 4;
                 var c = new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]);
-                if (ManhattanDist(c, target) <= 65)
+                if (ManhattanDist(c, target) <= rowMaxManh)
                 {
                     hitY = cy;
                     break;
@@ -721,7 +774,7 @@ public static class PaletteBarDetector
             {
                 int px = (top - 1) * stride + sx * 4;
                 var c = new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]);
-                if (ManhattanDist(c, target) <= 75) top--;
+                if (ManhattanDist(c, target) <= rowMaxManh + 15) top--;
                 else break;
             }
 
@@ -730,7 +783,7 @@ public static class PaletteBarDetector
             {
                 int px = (bot + 1) * stride + sx * 4;
                 var c = new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]);
-                if (ManhattanDist(c, target) <= 75) bot++;
+                if (ManhattanDist(c, target) <= rowMaxManh + 15) bot++;
                 else break;
             }
 
@@ -747,7 +800,8 @@ public static class PaletteBarDetector
 
     private static (double X0, double StepX) RefineHorizontalGrid(
         byte[] bgra, int width, int height, int stride,
-        double estX0, double estStepX, double row0Y, double row1Y)
+        double estX0, double estStepX, double row0Y, double row1Y,
+        PaletteColor[] palette, int rowMaxManh)
     {
         var samples = new List<(int Col, double CenterX)>(32);
         int y0 = Math.Clamp((int)Math.Round(row0Y) + Math.Max(1, (int)Math.Round(estStepX * 0.12)), 0, height - 1);
@@ -761,9 +815,9 @@ public static class PaletteBarDetector
             {
                 int col = idx % 32;
                 int sx = Math.Clamp((int)Math.Round(estX0 + col * estStepX), 0, width - 1);
-                RgbColor target = WplacePalette.Colors[idx].Color;
+                RgbColor target = palette[idx].Color;
                 int px = rowBase + sx * 4;
-                if (ManhattanDist(new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]), target) > 60)
+                if (ManhattanDist(new RgbColor(bgra[px + 2], bgra[px + 1], bgra[px]), target) > rowMaxManh)
                 {
                     continue;
                 }
@@ -772,7 +826,7 @@ public static class PaletteBarDetector
                 while (left > Math.Max(0, sx - maxHalf))
                 {
                     int lp = rowBase + (left - 1) * 4;
-                    if (ManhattanDist(new RgbColor(bgra[lp + 2], bgra[lp + 1], bgra[lp]), target) <= 75) left--;
+                    if (ManhattanDist(new RgbColor(bgra[lp + 2], bgra[lp + 1], bgra[lp]), target) <= rowMaxManh + 15) left--;
                     else break;
                 }
 
@@ -780,7 +834,7 @@ public static class PaletteBarDetector
                 while (right < Math.Min(width - 1, sx + maxHalf))
                 {
                     int rp = rowBase + (right + 1) * 4;
-                    if (ManhattanDist(new RgbColor(bgra[rp + 2], bgra[rp + 1], bgra[rp]), target) <= 75) right++;
+                    if (ManhattanDist(new RgbColor(bgra[rp + 2], bgra[rp + 1], bgra[rp]), target) <= rowMaxManh + 15) right++;
                     else break;
                 }
 
@@ -823,6 +877,236 @@ public static class PaletteBarDetector
         if (Math.Abs(refStep - estStepX) > 2.5) return (estX0, estStepX);
         double refX0 = meanX - refStep * meanC;
         return (refX0, refStep);
+    }
+
+    // tim nut bat "hien thi dau danh dau pixel da to" (icon con mat to nen xanh #0069ff) tren thanh cong cu phia tren bang mau
+    public static Point2i? FindActivePaintedMarkerToggleOnScreen(PaletteBarLayout layout)
+    {
+        if (layout.TileCenters.Count == 0 || layout.StepX < 6.0)
+        {
+            return null;
+        }
+
+        int palMinX = int.MaxValue;
+        int palMaxX = int.MinValue;
+        int minTileY = int.MaxValue;
+        foreach (Point2i pt in layout.TileCenters.Values)
+        {
+            if (pt.X < palMinX) palMinX = pt.X;
+            if (pt.X > palMaxX) palMaxX = pt.X;
+            if (pt.Y < minTileY) minTileY = pt.Y;
+        }
+
+        double spanW = Math.Max(layout.StepX * 8.0, palMaxX - palMinX);
+        int stripX = (int)Math.Floor(palMinX + spanW * 0.10);
+        int stripRight = (int)Math.Ceiling(palMinX + spanW * 0.74);
+        int stripTop = (int)Math.Floor(minTileY - layout.StepX * 3.8);
+        int stripBottom = (int)Math.Ceiling(minTileY - layout.StepX * 0.70);
+
+        Rectangle vScreen = Win32Native.GetVirtualScreenRect();
+        int capX = Math.Clamp(stripX, vScreen.Left, vScreen.Right - 1);
+        int capY = Math.Clamp(stripTop, vScreen.Top, vScreen.Bottom - 1);
+        int capR = Math.Clamp(stripRight, capX + 1, vScreen.Right);
+        int capB = Math.Clamp(stripBottom, capY + 1, vScreen.Bottom);
+        int capW = capR - capX;
+        int capH = capB - capY;
+        if (capW < 24 || capH < 12)
+        {
+            return null;
+        }
+
+        var stripRegion = new GridRegion(capX, capY, capW, capH);
+        var (bmp, bgra, stride) = ScreenCapture.CaptureRegion(stripRegion);
+        try
+        {
+            Point2i? local = FindActivePaintedMarkerToggleInBuffer(bgra, bmp.Width, bmp.Height, stride, layout.StepX);
+            return local is Point2i p ? new Point2i(capX + p.X, capY + p.Y) : null;
+        }
+        finally
+        {
+            bmp.Dispose();
+        }
+    }
+
+    internal static Point2i? FindActivePaintedMarkerToggleInBuffer(
+        byte[] bgra,
+        int width,
+        int height,
+        int stride,
+        double stepX)
+    {
+        if (width < 12 || height < 12)
+        {
+            return null;
+        }
+
+        static bool IsVividBlue(byte b, byte g, byte r) =>
+            b >= 170 && r <= 90 && g >= 45 && g <= 175 && (b - r) >= 110 && (b - g) >= 40;
+
+        static bool IsLightEyePixel(byte b, byte g, byte r) =>
+            r >= 175 && g >= 195 && b >= 220;
+
+        var visited = new bool[width * height];
+        var queue = new Queue<int>(256);
+        int minBtnPx = Math.Max(8, (int)Math.Floor(stepX * 0.55));
+        int maxBtnPx = Math.Max(32, (int)Math.Ceiling(stepX * 2.4));
+
+        Point2i? bestCenter = null;
+        int bestMinX = int.MaxValue;
+
+        for (int y = 0; y < height; y++)
+        {
+            int rowOff = y * stride;
+            for (int x = 0; x < width; x++)
+            {
+                int vIdx = y * width + x;
+                if (visited[vIdx]) continue;
+
+                int off = rowOff + x * 4;
+                if (!IsVividBlue(bgra[off], bgra[off + 1], bgra[off + 2]))
+                {
+                    continue;
+                }
+
+                visited[vIdx] = true;
+                queue.Enqueue(vIdx);
+
+                int minX = x, maxX = x, minY = y, maxY = y;
+                int count = 0;
+
+                while (queue.Count > 0)
+                {
+                    int cur = queue.Dequeue();
+                    int cx = cur % width;
+                    int cy = cur / width;
+                    count++;
+
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cy < minY) minY = cy;
+                    if (cy > maxY) maxY = cy;
+
+                    if (cx + 1 < width)
+                    {
+                        int ni = cur + 1;
+                        if (!visited[ni])
+                        {
+                            int no = cy * stride + (cx + 1) * 4;
+                            if (IsVividBlue(bgra[no], bgra[no + 1], bgra[no + 2]))
+                            {
+                                visited[ni] = true;
+                                queue.Enqueue(ni);
+                            }
+                        }
+                    }
+                    if (cx - 1 >= 0)
+                    {
+                        int ni = cur - 1;
+                        if (!visited[ni])
+                        {
+                            int no = cy * stride + (cx - 1) * 4;
+                            if (IsVividBlue(bgra[no], bgra[no + 1], bgra[no + 2]))
+                            {
+                                visited[ni] = true;
+                                queue.Enqueue(ni);
+                            }
+                        }
+                    }
+                    if (cy + 1 < height)
+                    {
+                        int ni = cur + width;
+                        if (!visited[ni])
+                        {
+                            int no = (cy + 1) * stride + cx * 4;
+                            if (IsVividBlue(bgra[no], bgra[no + 1], bgra[no + 2]))
+                            {
+                                visited[ni] = true;
+                                queue.Enqueue(ni);
+                            }
+                        }
+                    }
+                    if (cy - 1 >= 0)
+                    {
+                        int ni = cur - width;
+                        if (!visited[ni])
+                        {
+                            int no = (cy - 1) * stride + cx * 4;
+                            if (IsVividBlue(bgra[no], bgra[no + 1], bgra[no + 2]))
+                            {
+                                visited[ni] = true;
+                                queue.Enqueue(ni);
+                            }
+                        }
+                    }
+                }
+
+                int bw = maxX - minX + 1;
+                int bh = maxY - minY + 1;
+                if (bw < minBtnPx || bw > maxBtnPx || bh < minBtnPx || bh > maxBtnPx)
+                {
+                    continue;
+                }
+
+                if (Math.Abs(bw - bh) > Math.Max(4, (int)Math.Round(Math.Max(bw, bh) * 0.35)))
+                {
+                    continue;
+                }
+
+                if (count < (bw * bh) * 0.30)
+                {
+                    continue;
+                }
+
+                // thu hep khung vao trong ~15% (>=2px) de phan biet nut bat nen xanh voi nut tat chi co vien focus xanh ben ngoai
+                int inset = Math.Max(2, (int)Math.Round(Math.Min(bw, bh) * 0.15));
+                int inMinX = minX + inset;
+                int inMaxX = maxX - inset;
+                int inMinY = minY + inset;
+                int inMaxY = maxY - inset;
+                if (inMaxX <= inMinX || inMaxY <= inMinY)
+                {
+                    continue;
+                }
+
+                int inTotal = (inMaxX - inMinX + 1) * (inMaxY - inMinY + 1);
+                int inBlue = 0;
+                int inLight = 0;
+                for (int iy = inMinY; iy <= inMaxY; iy++)
+                {
+                    int iRow = iy * stride;
+                    for (int ix = inMinX; ix <= inMaxX; ix++)
+                    {
+                        int io = iRow + ix * 4;
+                        byte b = bgra[io];
+                        byte g = bgra[io + 1];
+                        byte r = bgra[io + 2];
+                        if (IsVividBlue(b, g, r))
+                        {
+                            inBlue++;
+                        }
+                        else if (IsLightEyePixel(b, g, r))
+                        {
+                            inLight++;
+                        }
+                    }
+                }
+
+                double innerBlueRatio = inBlue / (double)inTotal;
+                double innerLightRatio = inLight / (double)inTotal;
+                if (innerBlueRatio < 0.38 || innerLightRatio < 0.04)
+                {
+                    continue;
+                }
+
+                if (minX < bestMinX)
+                {
+                    bestMinX = minX;
+                    bestCenter = new Point2i((minX + maxX) / 2, (minY + maxY) / 2);
+                }
+            }
+        }
+
+        return bestCenter;
     }
 
     private static int ManhattanDist(RgbColor a, RgbColor b) =>

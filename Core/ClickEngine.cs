@@ -106,31 +106,42 @@ public static class ClickEngine
 
                         if (aborted) break;
 
-                        if (pass == 0 && config.AutoPickPaletteColor)
+                        if (pass == 0)
                         {
-                            var (pal, palDe) = WplacePalette.FindNearest(currentScan.TargetColor);
-                            if (palDe <= 6.0f)
+                            PaletteBarLayout? layout = PaletteBarDetector.DetectOnScreen(currentScan.Region);
+                            if (layout is not null && !EnsurePaintedMarkerDisabled(
+                                layout, config, profile, rng, ShouldAbort, onProgress, out string? eyeErr))
                             {
-                                onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
-                                    $"Đang tìm menu Paint để tự pick màu {pal.Name}..."));
+                                aborted = true;
+                                reason = eyeErr;
+                                break;
+                            }
 
-                                PaletteBarLayout? layout = PaletteBarDetector.DetectOnScreen(currentScan.Region);
-                                if (layout is null)
+                            if (config.AutoPickPaletteColor)
+                            {
+                                var (pal, palDe) = WplacePalette.FindNearest(currentScan.TargetColor);
+                                if (palDe <= 6.0f)
                                 {
-                                    aborted = true;
-                                    reason = "Không thấy bảng màu Wplace đang mở để tự pick màu! Hãy bấm nút Paint trên web rồi thử lại (hoặc tắt Tự pick màu).";
-                                    break;
-                                }
+                                    onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
+                                        $"Đang tìm menu Paint để tự pick màu {pal.Name}..."));
 
-                                if (!PickPaletteTile(layout, pal, config, profile, rng, ShouldAbort, out string? pickErr))
-                                {
-                                    aborted = true;
-                                    reason = pickErr;
-                                    break;
-                                }
+                                    if (layout is null)
+                                    {
+                                        aborted = true;
+                                        reason = "Không thấy bảng màu Wplace đang mở để tự pick màu! Hãy bấm nút Paint trên web rồi thử lại (hoặc tắt Tự pick màu).";
+                                        break;
+                                    }
 
-                                onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
-                                    $"Đã tự chọn {pal.Name} ({pal.Color.ToHex()}) trong menu Paint — bắt đầu chấm!"));
+                                    if (!PickPaletteTile(layout, pal, config, profile, rng, ShouldAbort, out string? pickErr))
+                                    {
+                                        aborted = true;
+                                        reason = pickErr;
+                                        break;
+                                    }
+
+                                    onProgress(new ClickProgressInfo(0, totalPlanned, 0, 0.0,
+                                        $"Đã tự chọn {pal.Name} ({pal.Color.ToHex()}) trong menu Paint — bắt đầu chấm!"));
+                                }
                             }
                         }
 
@@ -300,6 +311,27 @@ public static class ClickEngine
                         break;
                     }
 
+                    // phat hien bang mau truoc khi quet luot dau de kip tat dau danh dau pixel da to (tranh nham vien den)
+                    PaletteBarLayout? pass0Layout = null;
+                    if (pass == 0)
+                    {
+                        pass0Layout = PaletteBarDetector.DetectOnScreen(region);
+                        if (pass0Layout is null)
+                        {
+                            aborted = true;
+                            reason = "Không thấy bảng màu Wplace đang mở để tự pick màu! Hãy bấm nút Paint trên web rồi thử lại.";
+                            break;
+                        }
+
+                        if (!EnsurePaintedMarkerDisabled(
+                            pass0Layout, config, profile, rng, ShouldAbort, onProgress, out string? eyeErr))
+                        {
+                            aborted = true;
+                            reason = eyeErr;
+                            break;
+                        }
+                    }
+
                     onProgress(new ClickProgressInfo(
                         totalClickedOrSkipped, totalPlanned, skippedLive,
                         totalPlanned > 0 ? totalClickedOrSkipped / (double)totalPlanned : 0.0,
@@ -364,8 +396,8 @@ public static class ClickEngine
                         totalPlanned += passDots;
                     }
 
-                    // phat hien bang mau paint pixel dang mo
-                    PaletteBarLayout? layout = PaletteBarDetector.DetectOnScreen(region);
+                    // dung lai layout luot dau hoac quet lai bang mau o cac luot quet bu
+                    PaletteBarLayout? layout = pass0Layout ?? PaletteBarDetector.DetectOnScreen(region);
                     if (layout is null)
                     {
                         aborted = true;
@@ -505,6 +537,79 @@ public static class ClickEngine
         return tcs.Task;
     }
 
+    private static bool ClickUiPoint(
+        Point2i pt,
+        ClickConfig config,
+        RhythmProfile profile,
+        Random rng,
+        Func<bool> shouldAbort,
+        int waitMinMs,
+        int waitMaxMs,
+        int waitFixedMs,
+        string abortClickMsg,
+        string abortWaitMsg,
+        out string? errorReason)
+    {
+        errorReason = null;
+        bool ok = config.HumanMode
+            ? SmoothBezierClick(
+                pt.X, pt.Y, profile, 14.0,
+                Math.Clamp(config.HoldMs, 18, 45), 10, 1.5, rng, shouldAbort,
+                checkMouseHijack: false, config.MouseHijackThresholdPx,
+                out _, out _)
+            : Win32Native.MoveAndClick(
+                pt.X, pt.Y, 10, Math.Clamp(config.HoldMs, 18, 45), shouldAbort);
+
+        if (!ok)
+        {
+            errorReason = abortClickMsg;
+            return false;
+        }
+
+        int waitMs = config.HumanMode ? rng.Next(waitMinMs, waitMaxMs) : waitFixedMs;
+        if (!Win32Native.PreciseWait(waitMs, shouldAbort))
+        {
+            errorReason = abortWaitMsg;
+            return false;
+        }
+
+        return true;
+    }
+
+    // tu dong tat nut "hien thi dau danh dau pixel da to" neu no dang bat (sang xanh)
+    private static bool EnsurePaintedMarkerDisabled(
+        PaletteBarLayout layout,
+        ClickConfig config,
+        RhythmProfile profile,
+        Random rng,
+        Func<bool> shouldAbort,
+        Action<ClickProgressInfo> onProgress,
+        out string? errorReason)
+    {
+        errorReason = null;
+        Point2i? activeEye = PaletteBarDetector.FindActivePaintedMarkerToggleOnScreen(layout);
+        if (activeEye is not Point2i eyePt)
+        {
+            return true;
+        }
+
+        onProgress(new ClickProgressInfo(0, 0, 0, 0.0,
+            "Phát hiện nút 'Hiển thị dấu đã tô' đang bật — đang tự tắt để tránh quét nhầm viền đen..."));
+
+        if (!ClickUiPoint(
+            eyePt, config, profile, rng, shouldAbort,
+            150, 240, 140,
+            "Đã dừng trong lúc tự tắt dấu đánh dấu pixel đã tô.",
+            "Đã dừng sau khi tự tắt dấu đánh dấu pixel đã tô.",
+            out errorReason))
+        {
+            return false;
+        }
+
+        Win32Native.FlushDwmFrames(2);
+        return true;
+    }
+
     private static bool PickPaletteTile(
         PaletteBarLayout layout,
         PaletteColor pal,
@@ -527,29 +632,12 @@ public static class ClickEngine
             return false;
         }
 
-        bool pickOk = config.HumanMode
-            ? SmoothBezierClick(
-                tilePt.X, tilePt.Y, profile, 14.0,
-                Math.Clamp(config.HoldMs, 18, 45), 10, 1.5, rng, shouldAbort,
-                checkMouseHijack: false, config.MouseHijackThresholdPx,
-                out _, out _)
-            : Win32Native.MoveAndClick(
-                tilePt.X, tilePt.Y, 10, Math.Clamp(config.HoldMs, 18, 45), shouldAbort);
-
-        if (!pickOk)
-        {
-            errorReason = "Đã dừng trong lúc tự pick màu.";
-            return false;
-        }
-
-        int waitAfterPickMs = config.HumanMode ? rng.Next(140, 240) : 140;
-        if (!Win32Native.PreciseWait(waitAfterPickMs, shouldAbort))
-        {
-            errorReason = "Đã dừng trong lúc chờ chuyển màu.";
-            return false;
-        }
-
-        return true;
+        return ClickUiPoint(
+            tilePt, config, profile, rng, shouldAbort,
+            140, 240, 140,
+            "Đã dừng trong lúc tự pick màu.",
+            "Đã dừng trong lúc chờ chuyển màu.",
+            out errorReason);
     }
 
     // kiem tra 2 click lien tiep co nam trong vung nguy co bi trinh duyet hieu nham la double-click zoom hay khong

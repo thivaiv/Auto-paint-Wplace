@@ -26,27 +26,62 @@ public sealed record PaletteScanTask(
 // quet va phan loai tat ca mau wplace con sot o chua to trong 1 vung man hinh
 public static class ColorScanner
 {
-    private static readonly Dictionary<int, int> ExactPaletteLut = BuildExactPaletteLut();
-    private static readonly HashSet<int> MapBgRgbSet = BuildMapBgSet();
-    private static readonly Lazy<(byte NearestIdx, byte MinDe10)[]> QuantizedDeLut = new(BuildQuantizedDeLut);
+    private sealed record CacheSnapshot(
+        int Version,
+        PaletteColor[] Palette,
+        Dictionary<int, int> ExactLut,
+        HashSet<int> MapBgSet,
+        (byte NearestIdx, byte MinDe10)[] DeLut);
+
+    private static readonly object CacheLock = new();
+    private static CacheSnapshot? _cache;
     private const int WhitePaletteIndex = 5;
 
-    private static Dictionary<int, int> BuildExactPaletteLut()
+    private static CacheSnapshot EnsureCache()
     {
-        var lut = new Dictionary<int, int>(WplacePalette.Colors.Length);
-        for (int i = 0; i < WplacePalette.Colors.Length; i++)
+        int ver = WplacePalette.Version;
+        CacheSnapshot? snap = _cache;
+        if (snap is not null && snap.Version == ver)
         {
-            RgbColor c = WplacePalette.Colors[i].Color;
+            return snap;
+        }
+
+        lock (CacheLock)
+        {
+            ver = WplacePalette.Version;
+            if (_cache is not null && _cache.Version == ver)
+            {
+                return _cache;
+            }
+
+            PaletteColor[] palette = WplacePalette.Colors;
+            RgbColor[] bgs = WplacePalette.WhiteMapBackgrounds;
+            _cache = new CacheSnapshot(
+                ver,
+                palette,
+                BuildExactPaletteLut(palette),
+                BuildMapBgSet(bgs),
+                BuildQuantizedDeLut(palette));
+            return _cache;
+        }
+    }
+
+    private static Dictionary<int, int> BuildExactPaletteLut(PaletteColor[] palette)
+    {
+        var lut = new Dictionary<int, int>(palette.Length);
+        for (int i = 0; i < palette.Length; i++)
+        {
+            RgbColor c = palette[i].Color;
             int key = (c.R << 16) | (c.G << 8) | c.B;
             lut[key] = i;
         }
         return lut;
     }
 
-    private static HashSet<int> BuildMapBgSet()
+    private static HashSet<int> BuildMapBgSet(RgbColor[] bgs)
     {
-        var set = new HashSet<int>(WplacePalette.WhiteMapBackgrounds.Length);
-        foreach (RgbColor c in WplacePalette.WhiteMapBackgrounds)
+        var set = new HashSet<int>(bgs.Length);
+        foreach (RgbColor c in bgs)
         {
             set.Add((c.R << 16) | (c.G << 8) | c.B);
         }
@@ -54,13 +89,13 @@ public static class ColorScanner
     }
 
     // bang tra 32768 khoi mau 5-bit anh xa ve mau gan nhat va sai lech ciede2000 (*10)
-    private static (byte NearestIdx, byte MinDe10)[] BuildQuantizedDeLut()
+    private static (byte NearestIdx, byte MinDe10)[] BuildQuantizedDeLut(PaletteColor[] palette)
     {
-        int n = WplacePalette.Colors.Length;
+        int n = palette.Length;
         var palLab = new (float L, float A, float B)[n];
         for (int i = 0; i < n; i++)
         {
-            RgbColor c = WplacePalette.Colors[i].Color;
+            RgbColor c = palette[i].Color;
             palLab[i] = ColorMath.RgbToLab(c.R, c.G, c.B);
         }
 
@@ -180,13 +215,15 @@ public static class ColorScanner
             return [];
         }
 
-        int paletteLen = WplacePalette.Colors.Length;
+        CacheSnapshot cache = EnsureCache();
+        PaletteColor[] palette = cache.Palette;
+        int paletteLen = palette.Length;
         int[] counts = new int[paletteLen];
         bool[]? polyMask = region.HasPolygonMask
             ? RegionGeometry.RasterizePolygonMask(width, height, region.PolygonRel)
             : null;
-        var deLut = QuantizedDeLut.Value;
-        RgbColor whiteRgb = WplacePalette.Colors[WhitePaletteIndex].Color;
+        var deLut = cache.DeLut;
+        RgbColor whiteRgb = palette[WhitePaletteIndex].Color;
         int maxDe10 = Math.Max((int)Math.Round((baseOpts.Tolerance + 3.5f) * 10f), 95);
 
         // buoc 1: dem pixel ca khop chinh xac lan gan dung ciede2000 cho tat ca 63 mau trong 1 luot
@@ -203,19 +240,21 @@ public static class ColorScanner
                 byte r = bgra[px + 2];
                 int key = (r << 16) | (g << 8) | b;
 
-                if (ExactPaletteLut.TryGetValue(key, out int exactIdx))
+                if (cache.ExactLut.TryGetValue(key, out int exactIdx))
                 {
                     counts[exactIdx]++;
                     continue;
                 }
 
-                if (MapBgRgbSet.Contains(key)) continue;
+                if (cache.MapBgSet.Contains(key)) continue;
 
                 var (nearIdx, de10) = deLut[((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)];
                 if (nearIdx == WhitePaletteIndex)
                 {
-                    // chi dem mau trang khi sat #FFFFFF de tranh dinh nen dat ban do gan trang
-                    if (r >= 245 && g >= 245 && b >= 245 &&
+                    // chi dem mau trang khi sat mau trang da hieu chuan de tranh dinh nen ban do gan trang
+                    if (Math.Abs(r - whiteRgb.R) <= 12 &&
+                        Math.Abs(g - whiteRgb.G) <= 12 &&
+                        Math.Abs(b - whiteRgb.B) <= 12 &&
                         ColorMath.DeltaE2000(new RgbColor(r, g, b), whiteRgb) <= 2.2f)
                     {
                         counts[WhitePaletteIndex]++;
@@ -234,7 +273,7 @@ public static class ColorScanner
         {
             if (counts[i] >= minPixelThreshold)
             {
-                candidates.Add((WplacePalette.Colors[i], counts[i]));
+                candidates.Add((palette[i], counts[i]));
             }
         }
 

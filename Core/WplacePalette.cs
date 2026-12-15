@@ -3,14 +3,10 @@ namespace WplacePainter.Core;
 // thong tin 1 mau chuan trong bang 63 mau chinh thuc cua wplace
 public readonly record struct PaletteColor(int Index, string Name, RgbColor Color);
 
-// bang 63 mau dac chinh thuc cua wplace va bo loc voronoi tu dong ne mau hang xom
+// bang 63 mau dac chinh thuc cua wplace ho tro hieu chuan theo tung may tinh
 public static class WplacePalette
 {
-    // mau nen dat ban do wplace pho bien (#F8F4F0) de chong dinh khi to mau trang
-    public static readonly RgbColor MapLandBg = new(248, 244, 240);
-
-    // cac nen ban do gan trang pho bien tren wplace de tranh nhap nham khi chon mau trang
-    public static readonly RgbColor[] WhiteMapBackgrounds =
+    public static readonly RgbColor[] DefaultWhiteMapBackgrounds =
     [
         new(248, 244, 240), // #F8F4F0 nen dat am
         new(242, 242, 242), // #F2F2F2 nen xam trang trung tinh
@@ -18,7 +14,7 @@ public static class WplacePalette
         new(242, 245, 238)  // #F2F5EE nen cong vien trang nhat
     ];
 
-    public static readonly PaletteColor[] Colors =
+    public static readonly PaletteColor[] DefaultColors =
     [
         // hang 1 (32 mau)
         new(0, "Black", new RgbColor(0, 0, 0)),
@@ -88,17 +84,119 @@ public static class WplacePalette
         new(62, "Light Slate", new RgbColor(179, 185, 209))
     ];
 
+    public static PaletteColor[] Colors { get; private set; } = (PaletteColor[])DefaultColors.Clone();
+    public static RgbColor[] WhiteMapBackgrounds { get; private set; } = (RgbColor[])DefaultWhiteMapBackgrounds.Clone();
+    public static RgbColor MapLandBg => WhiteMapBackgrounds[0];
+    public static int Version { get; private set; } = 1;
+    public static bool IsCalibrated { get; private set; }
+    public static PaletteProfile? ActiveProfile { get; private set; }
+
+    public static bool LoadCalibrationFromDisk(string? path = null)
+    {
+        PaletteProfile? profile = PaletteProfile.Load(path);
+        if (profile is null) return false;
+        return ApplyCalibration(profile);
+    }
+
+    public static bool ApplyCalibration(PaletteProfile profile)
+    {
+        if (profile.HexColors.Length != DefaultColors.Length)
+        {
+            return false;
+        }
+
+        var nextColors = new PaletteColor[DefaultColors.Length];
+        var nextRgbs = new RgbColor[DefaultColors.Length];
+        for (int i = 0; i < DefaultColors.Length; i++)
+        {
+            if (!PaletteProfile.TryParseHex(profile.HexColors[i], out RgbColor rgb))
+            {
+                return false;
+            }
+            nextRgbs[i] = rgb;
+            nextColors[i] = new PaletteColor(i, DefaultColors[i].Name, rgb);
+        }
+
+        var nextBgs = new List<RgbColor>(DefaultWhiteMapBackgrounds.Length);
+        if (profile.MapBackgroundHex is { Length: > 0 })
+        {
+            foreach (string hex in profile.MapBackgroundHex)
+            {
+                if (PaletteProfile.TryParseHex(hex, out RgbColor bg))
+                {
+                    nextBgs.Add(bg);
+                }
+            }
+        }
+        if (nextBgs.Count == 0)
+        {
+            nextBgs.AddRange(ComputeAdaptedMapBackgrounds(nextRgbs));
+        }
+
+        Colors = nextColors;
+        WhiteMapBackgrounds = nextBgs.ToArray();
+        IsCalibrated = true;
+        ActiveProfile = profile;
+        Version++;
+        return true;
+    }
+
+    public static void ResetToDefault()
+    {
+        Colors = (PaletteColor[])DefaultColors.Clone();
+        WhiteMapBackgrounds = (RgbColor[])DefaultWhiteMapBackgrounds.Clone();
+        IsCalibrated = false;
+        ActiveProfile = null;
+        Version++;
+    }
+
+    // noi suy cac nen ban do gan trang theo ty le mau trang va xam nhat da hieu chuan cua may hien tai
+    public static RgbColor[] ComputeAdaptedMapBackgrounds(IReadOnlyList<RgbColor> calibrated63)
+    {
+        if (calibrated63.Count < 6)
+        {
+            return (RgbColor[])DefaultWhiteMapBackgrounds.Clone();
+        }
+
+        RgbColor cGray = calibrated63[4];
+        RgbColor cWhite = calibrated63[5];
+
+        static byte AdaptChannel(byte defVal, byte calGray, byte calWhite)
+        {
+            // noi suy tuyen tinh giua moc Light Gray (210) va White (255)
+            double t = (defVal - 210.0) / 45.0;
+            double v = calGray + t * (calWhite - calGray);
+            if (calWhite <= calGray)
+            {
+                v = defVal * (calWhite / 255.0);
+            }
+            return (byte)Math.Clamp((int)Math.Round(v), 0, 255);
+        }
+
+        var adapted = new RgbColor[DefaultWhiteMapBackgrounds.Length];
+        for (int i = 0; i < DefaultWhiteMapBackgrounds.Length; i++)
+        {
+            RgbColor def = DefaultWhiteMapBackgrounds[i];
+            adapted[i] = new RgbColor(
+                AdaptChannel(def.R, cGray.R, cWhite.R),
+                AdaptChannel(def.G, cGray.G, cWhite.G),
+                AdaptChannel(def.B, cGray.B, cWhite.B));
+        }
+        return adapted;
+    }
+
     public static (PaletteColor Nearest, float DeltaE) FindNearest(RgbColor color)
     {
-        PaletteColor best = Colors[0];
+        PaletteColor[] palette = Colors;
+        PaletteColor best = palette[0];
         float bestDe = float.MaxValue;
-        for (int i = 0; i < Colors.Length; i++)
+        for (int i = 0; i < palette.Length; i++)
         {
-            float d = ColorMath.DeltaE2000(color, Colors[i].Color);
+            float d = ColorMath.DeltaE2000(color, palette[i].Color);
             if (d < bestDe)
             {
                 bestDe = d;
-                best = Colors[i];
+                best = palette[i];
                 if (d == 0f) break;
             }
         }
@@ -107,11 +205,12 @@ public static class WplacePalette
 
     public static bool TryFindExact(RgbColor color, out PaletteColor match)
     {
-        for (int i = 0; i < Colors.Length; i++)
+        PaletteColor[] palette = Colors;
+        for (int i = 0; i < palette.Length; i++)
         {
-            if (Colors[i].Color == color)
+            if (palette[i].Color == color)
             {
-                match = Colors[i];
+                match = palette[i];
                 return true;
             }
         }
@@ -128,13 +227,14 @@ public static class WplacePalette
         var result = new List<RgbColor>(14);
         if (targets.Count == 0) return result;
 
+        PaletteColor[] palette = Colors;
         var matchedIndices = new HashSet<int>();
         foreach (var t in targets)
         {
             bool anyClose = false;
-            for (int i = 0; i < Colors.Length; i++)
+            for (int i = 0; i < palette.Length; i++)
             {
-                if (ColorMath.DeltaE2000(t, Colors[i].Color) <= 2.0f)
+                if (ColorMath.DeltaE2000(t, palette[i].Color) <= 2.0f)
                 {
                     matchedIndices.Add(i);
                     anyClose = true;
@@ -153,13 +253,13 @@ public static class WplacePalette
 
         float maxNeighborDist = Math.Max(22f, tolerance * 2.4f + 10f);
         var rivals = new List<(float Dist, RgbColor Color)>();
-        for (int i = 0; i < Colors.Length; i++)
+        for (int i = 0; i < palette.Length; i++)
         {
             if (matchedIndices.Contains(i)) continue;
-            float minDe = ColorMath.MinDeltaE(Colors[i].Color, targets);
+            float minDe = ColorMath.MinDeltaE(palette[i].Color, targets);
             if (minDe <= maxNeighborDist)
             {
-                rivals.Add((minDe, Colors[i].Color));
+                rivals.Add((minDe, palette[i].Color));
             }
         }
 
@@ -171,7 +271,7 @@ public static class WplacePalette
         }
 
         // neu dang chon mau trang, tu dong ne them cac nen ban do gan trang
-        var white = new RgbColor(255, 255, 255);
+        RgbColor white = palette[5].Color;
         for (int i = 0; i < targets.Count; i++)
         {
             if (ColorMath.DeltaE2000(targets[i], white) <= 1.5f)

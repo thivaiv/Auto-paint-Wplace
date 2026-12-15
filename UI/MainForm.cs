@@ -44,6 +44,7 @@ public sealed class MainForm : Form
     private readonly Panel _excludeBox1;
     private readonly Panel _excludeBox2;
     private readonly Panel _excludeBox3;
+    private readonly Button _btnCalibratePalette;
     private readonly Label _lblExclude;
     private readonly Label _lblTol;
     private readonly TrackBar _sliderTol;
@@ -89,6 +90,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         _profile = RhythmProfile.Load();
+        WplacePalette.LoadCalibrationFromDisk();
 
         Text = "Wplace Painter — C# Precision Max";
         ClientSize = new Size(746, 686);
@@ -152,21 +154,26 @@ public sealed class MainForm : Form
         _lblColor = Theme.CreateLabel("Chưa có màu (Bấm F2 để hút nhanh)", 12, 126, 328, 18, Theme.TextMuted, Theme.FontSmall);
         card1.Controls.Add(_lblColor);
 
-        _btnAddExclude = Theme.CreateButton("Né màu (Alt+F2)", 12, 148, 178, 26, Theme.SecondaryBtn);
+        _btnAddExclude = Theme.CreateButton("Né (Alt+F2)", 12, 148, 106, 26, Theme.SecondaryBtn);
         _btnAddExclude.Click += (_, _) => StartExcludePickClick();
         card1.Controls.Add(_btnAddExclude);
 
-        _btnClearExcludes = Theme.CreateButton("X", 194, 148, 28, 26, Theme.SecondaryBtn);
+        _btnClearExcludes = Theme.CreateButton("X", 122, 148, 24, 26, Theme.SecondaryBtn);
         _btnClearExcludes.Enabled = false;
         _btnClearExcludes.Click += (_, _) => ClearExcludes();
         card1.Controls.Add(_btnClearExcludes);
 
-        _excludeBox1 = CreateSwatch(228, 149, 26, 24);
-        _excludeBox2 = CreateSwatch(257, 149, 22, 24);
-        _excludeBox3 = CreateSwatch(282, 149, 22, 24);
+        _excludeBox1 = CreateSwatch(152, 149, 22, 24);
+        _excludeBox2 = CreateSwatch(177, 149, 22, 24);
+        _excludeBox3 = CreateSwatch(202, 149, 22, 24);
         card1.Controls.Add(_excludeBox1);
         card1.Controls.Add(_excludeBox2);
         card1.Controls.Add(_excludeBox3);
+
+        _btnCalibratePalette = Theme.CreateButton("Học 63 màu", 232, 148, 108, 26, Color.FromArgb(24, 110, 128));
+        _btnCalibratePalette.ForeColor = Color.White;
+        _btnCalibratePalette.Click += (_, _) => OpenPaletteCalibration();
+        card1.Controls.Add(_btnCalibratePalette);
 
         _lblExclude = Theme.CreateLabel("Chưa chọn màu né (dùng khi có màu gần giống)", 12, 177, 328, 18, Theme.TextMuted, Theme.FontSmall);
         card1.Controls.Add(_lblExclude);
@@ -384,6 +391,7 @@ public sealed class MainForm : Form
         Controls.Add(_lblStatus);
 
         LoadAndApplySettings();
+        RefreshCalibrationButton();
     }
 
     private static Panel CreateSwatch(int x, int y, int w, int h) =>
@@ -465,6 +473,108 @@ public sealed class MainForm : Form
     {
         _lblStatus.Text = text;
         _lblStatus.ForeColor = color;
+    }
+
+    private void RefreshCalibrationButton()
+    {
+        if (WplacePalette.IsCalibrated)
+        {
+            _btnCalibratePalette.Text = "Đã học màu ✓";
+            _btnCalibratePalette.BackColor = Theme.AccentGreen;
+            _btnCalibratePalette.ForeColor = Color.White;
+        }
+        else
+        {
+            _btnCalibratePalette.Text = "Học 63 màu";
+            _btnCalibratePalette.BackColor = Color.FromArgb(24, 110, 128);
+            _btnCalibratePalette.ForeColor = Color.White;
+        }
+    }
+
+    private void OpenPaletteCalibration()
+    {
+        if (_isScanning || _isClicking) return;
+
+        using var dlg = new PaletteCalibrateForm(
+            onAutoCalibrate: async form =>
+            {
+                Point dlgLoc = form.Location;
+                form.Opacity = 0.0;
+                form.Location = new Point(-32000, -32000);
+                Point savedLoc = HideCompletelyForCapture();
+                await Task.Delay(180);
+                Win32Native.FlushDwmFrames(2);
+
+                GridRegion? hint = _region;
+                PaletteProfile? prof = await Task.Run(() => PaletteCalibrator.DetectAndCalibrateOnScreen(hint));
+
+                RestoreAfterCapture(savedLoc);
+                form.Location = dlgLoc;
+                form.Opacity = 1.0;
+                form.Activate();
+
+                if (prof is not null && WplacePalette.ApplyCalibration(prof))
+                {
+                    prof.Save();
+                    form.RefreshSwatches();
+                    RefreshCalibrationButton();
+                    SetStatus($"Đã học xong 63 màu ({prof.LayoutLabel}, ΔE₀₀ ≈ {prof.AvgDeltaEFromDefault:0.0}) và lưu palette_data.json!", Theme.AccentGreen);
+                }
+                else
+                {
+                    SetStatus("Chưa thấy thanh Paint pixel trên màn hình — hãy mở bảng màu trên Wplace hoặc dùng nút 'Khoanh bảng màu'!", Theme.DangerRed);
+                }
+            },
+            onBoxCalibrate: (form, rows, cols) =>
+            {
+                Point dlgLoc = form.Location;
+                form.Opacity = 0.0;
+                form.Location = new Point(-32000, -32000);
+                Point savedLoc = HideCompletelyForCapture();
+                Win32Native.FlushDwmFrames(2);
+
+                var selector = new RegionSelectorForm(
+                    RegionShapeMode.Rectangle,
+                    onComplete: box =>
+                    {
+                        PaletteProfile? prof = PaletteCalibrator.CalibrateFromDraggedBoxOnScreen(box, rows, cols);
+                        RestoreAfterCapture(savedLoc);
+                        form.Location = dlgLoc;
+                        form.Opacity = 1.0;
+                        form.Activate();
+
+                        if (prof is not null && WplacePalette.ApplyCalibration(prof))
+                        {
+                            prof.Save();
+                            form.RefreshSwatches();
+                            RefreshCalibrationButton();
+                            SetStatus($"Đã học 63 màu từ khung {rows}×{cols} (ΔE₀₀ ≈ {prof.AvgDeltaEFromDefault:0.0}) -> palette_data.json!", Theme.AccentGreen);
+                        }
+                        else
+                        {
+                            SetStatus("Không đọc được đủ màu từ khung đã khoanh, hãy thử khoanh sát lưới ô màu hơn!", Theme.DangerRed);
+                        }
+                    },
+                    onCancel: msg =>
+                    {
+                        RestoreAfterCapture(savedLoc);
+                        form.Location = dlgLoc;
+                        form.Opacity = 1.0;
+                        form.Activate();
+                        SetStatus(msg, Theme.TextMuted);
+                    });
+                selector.Show();
+            },
+            onReset: form =>
+            {
+                WplacePalette.ResetToDefault();
+                PaletteProfile.Delete();
+                form.RefreshSwatches();
+                RefreshCalibrationButton();
+                SetStatus("Đã xóa palette_data.json và khôi phục 63 màu chuẩn sRGB.", Theme.AccentAmber);
+            });
+
+        dlg.ShowDialog(this);
     }
 
     private void OpenPalettePicker()
@@ -1310,6 +1420,7 @@ public sealed class MainForm : Form
         _btnClearSamples.Enabled = enabled && _targetColors.Count > 1;
         _btnAddExclude.Enabled = enabled && _excludeColors.Count < 3;
         _btnClearExcludes.Enabled = enabled && _excludeColors.Count > 0;
+        _btnCalibratePalette.Enabled = enabled;
         _sliderTol.Enabled = enabled;
         _chkDotMode.Enabled = enabled;
         _chkGridLock.Enabled = enabled;

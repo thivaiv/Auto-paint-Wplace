@@ -120,10 +120,10 @@ public static class GridAnalyzer
             ? WplacePalette.GetAutoExcludes(colors, tolerance, options.ExcludeColors)
             : (options.ExcludeColors ?? []);
 
-        // voi mau trang tinh (#FFFFFF) trong che do khoa bang mau, tu siet nguong de khong dinh nen kem/xam nhat
+        // voi mau trang tinh trong che do khoa bang mau, tu siet nguong de khong dinh nen kem/xam nhat
         if (dotMode && options.PaletteLock && tolerance > 1.8f && tolerance <= 14f)
         {
-            var whiteRef = new RgbColor(255, 255, 255);
+            RgbColor whiteRef = WplacePalette.Colors[5].Color;
             bool allWhite = true;
             for (int i = 0; i < colors.Count; i++)
             {
@@ -142,7 +142,9 @@ public static class GridAnalyzer
                     for (int x = 0; x < width; x++)
                     {
                         int px = rowBase + x * 4;
-                        if (bgra[px + 2] >= 253 && bgra[px + 1] >= 253 && bgra[px] >= 253)
+                        if (Math.Abs(bgra[px + 2] - whiteRef.R) <= 2 &&
+                            Math.Abs(bgra[px + 1] - whiteRef.G) <= 2 &&
+                            Math.Abs(bgra[px] - whiteRef.B) <= 2)
                         {
                             pureWhiteCount++;
                             if (pureWhiteCount >= 4) break;

@@ -42,6 +42,7 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
   - [Core/SelfTest.cs](Core/SelfTest.cs): Bộ 38 test tự động kiểm tra thuật toán và các ca thực tế.
   - [Core/Win32Native.cs](Core/Win32Native.cs): Các hàm Win32 P/Invoke (`SendInput`, `BitBlt`, `RegisterHotKey`, `DwmFlush`, `timeBeginPeriod`).
   - [Core/WplacePalette.cs](Core/WplacePalette.cs): Bảng 63 màu đặc chính thức của Wplace và bộ lọc Voronoi tự động né màu gần.
+  - [Core/PaletteProfile.cs](Core/PaletteProfile.cs) & [Core/PaletteCalibrator.cs](Core/PaletteCalibrator.cs): Bộ học & lưu bảng 63 màu thực tế theo từng màn hình vào `palette_data.json` (tự nhận diện 1-click hoặc khoanh khung) để xử lý triệt để lệch màu Night Light / ICC / GPU giữa các máy khác nhau.
   - [Core/PaletteBarDetector.cs](Core/PaletteBarDetector.cs): Tự động tìm bảng 63 màu đang mở trên trình duyệt (hỗ trợ cả 2×32 chuẩn lẫn tự do khi menu xuống dòng 4×16, 3×22 hoặc lọc màu) và click chọn đúng màu trước khi chấm.
   - Tự động **Tự tô đa màu**: 1 click quét toàn bộ các màu còn sót trong vùng, tự pick từng màu trên menu và tô tuần tự theo nhịp Human + Live Verify + quét bù.
 - **UI/**:

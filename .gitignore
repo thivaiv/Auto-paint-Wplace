@@ -9,6 +9,7 @@ obj/
 # Local runtime user configs & logs
 settings.json
 rhythm_profile.json
+palette_data.json
 *.log
 
 # OS metadata
