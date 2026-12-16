@@ -33,11 +33,11 @@ public sealed class PaletteCalibrateForm : Form
         Controls.Add(_lblMode);
 
         var lblDesc = Theme.CreateLabel(
-            "Mở thanh Paint pixel trên Wplace rồi bấm 'Tự động học 63 màu'. Dữ liệu sẽ lưu vào palette_data.json.",
+            "Mở thanh Paint pixel trên Wplace rồi bấm 'Tự động học 63 màu'. Dữ liệu sẽ lưu tự động theo máy.",
             14, 33, 564, 18, Theme.TextMuted, Theme.FontSmall);
         Controls.Add(lblDesc);
 
-        _btnAuto = Theme.CreateButton("Tự động học 63 màu (1 click)", 14, 58, 198, 30, Theme.AccentGreen, Color.White);
+        _btnAuto = Theme.CreateButton("Tự động học 63 màu (1 click)", 14, 58, 198, 30, Theme.AccentGreen, Theme.TextOnAccent);
         _btnAuto.Click += async (_, _) => await onAutoCalibrate(this);
         Controls.Add(_btnAuto);
 
@@ -127,7 +127,7 @@ public sealed class PaletteCalibrateForm : Form
     {
         if (WplacePalette.IsCalibrated && WplacePalette.ActiveProfile is PaletteProfile prof)
         {
-            _lblMode.Text = $"Trạng thái: Đã hiệu chỉnh ({prof.LayoutLabel}) · Lệch trung bình ΔE₀₀ = {prof.AvgDeltaEFromDefault:0.0} · palette_data.json";
+            _lblMode.Text = $"Trạng thái: Đã hiệu chỉnh ({prof.LayoutLabel}) · Lệch trung bình ΔE₀₀ = {prof.AvgDeltaEFromDefault:0.0} · Đã lưu theo máy";
             _lblMode.ForeColor = Theme.AccentGreen;
         }
         else

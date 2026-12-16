@@ -228,6 +228,11 @@ public static class GridAnalyzer
             blobs.Count(b => b.MinDist <= tolerance * 0.40f) >= 4;
 
         var (smallDotSize, smallDotArea, knownCellSize) = EstimateDotReference(blobs, coarsePitch, tolerance, hasCleanBlobs, width, height);
+        if (options.ReferenceDotSize is float refDot && refDot > 0f && smallDotSize > refDot * 1.45f)
+        {
+            smallDotSize = refDot;
+            smallDotArea = refDot * refDot;
+        }
 
         var rawNeed = new List<Point2i>();
         var rawSkipped = new List<Point2i>();
@@ -282,8 +287,10 @@ public static class GridAnalyzer
                     fill >= 0.65f && blob.Area >= coarsePitch * coarsePitch * 0.58f;
                 bool isKnownCellSize = knownCellSize is > 0 &&
                     bw >= knownCellSize.Value * 0.80f && bh >= knownCellSize.Value * 0.80f && fill >= 0.65f;
+                bool isLargerThanRefDot = options.ReferenceDotSize is float rDot && rDot > 0f &&
+                    minDim >= Math.Max(4f, rDot * 1.45f) && blob.Area >= rDot * rDot * 2.0f && fill >= 0.62f;
                 bool isAlreadyPainted = isMultiCellBlock || isManualFilledCell || isLargerThanDots ||
-                    isAutoFilledCell || isKnownCellSize ||
+                    isAutoFilledCell || isKnownCellSize || isLargerThanRefDot ||
                     IsDotSurroundedBySameColor(px, py, bw, bh, distMap, width, height, ringTol);
 
                 if (isAlreadyPainted)

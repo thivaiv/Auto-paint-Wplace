@@ -1967,6 +1967,163 @@ public static class SelfTest
             return (ok, $"Off={offRes?.ToString() ?? "null"}, On={onRes?.ToString() ?? "null"}");
         });
 
+        Check("ClickEngine ComputeAntiDragTimings caps hold & guarantees post-release settle at fast speeds and low-spec mode", () =>
+        {
+            var fastTurbo = ClickEngine.ComputeAntiDragTimings(18, 28, 6, lowSpecSafeMode: false);
+            var fastHuman = ClickEngine.ComputeAntiDragTimings(28, 24, 6, lowSpecSafeMode: false);
+            var balanced = ClickEngine.ComputeAntiDragTimings(55, 24, 6, lowSpecSafeMode: false);
+            var weakPc = ClickEngine.ComputeAntiDragTimings(55, 28, 6, lowSpecSafeMode: true);
+
+            bool ok = fastTurbo.HoldMs <= 16 && fastTurbo.PostReleaseMs >= 18 && fastTurbo.SettleMs >= 8
+                && fastHuman.HoldMs <= 16 && fastHuman.PostReleaseMs >= 18
+                && balanced.HoldMs == 24 && balanced.PostReleaseMs >= 14
+                && weakPc.SettleMs >= 14 && weakPc.HoldMs <= 16 && weakPc.PostReleaseMs >= 28;
+            return (ok, $"Fast=({fastTurbo.SettleMs},{fastTurbo.HoldMs},{fastTurbo.PostReleaseMs}), WeakPC=({weakPc.SettleMs},{weakPc.HoldMs},{weakPc.PostReleaseMs})");
+        });
+
+        Check("ClickEngine ComputeLiveVerifyTolerance stays tight across initial & cleanup passes", () =>
+        {
+            float init7 = ClickEngine.ComputeLiveVerifyTolerance(7f, 18f, isCleanupPass: false);
+            float clean7 = ClickEngine.ComputeLiveVerifyTolerance(7f, 18f, isCleanupPass: true);
+            float exact0 = ClickEngine.ComputeLiveVerifyTolerance(0f, 18f, isCleanupPass: false);
+            bool ok = init7 <= 11.5f && clean7 <= 12.5f && exact0 <= 2.0f && init7 >= 7.5f;
+            return (ok, $"Init7={init7:0.0}, Clean7={clean7:0.0}, Exact0={exact0:0.0}");
+        });
+
+        Check("ColorScanner ScanPaletteTasks ignores finished color standalone painted cells in multi-round region", () =>
+        {
+            int w = 240, h = 140;
+            byte[] bgra = CreateCanvas(w, h, 248, 244, 240);
+            RgbColor peach = WplacePalette.DefaultColors[55].Color;
+            RgbColor blue = WplacePalette.DefaultColors[31].Color;
+
+            // 6 cham chua to mau peach (4x4, pitch=16)
+            for (int c = 0; c < 6; c++)
+            {
+                FillRect(bgra, w, h, 24 + c * 16 - 2, 24 - 2, 4, 4, peach);
+            }
+
+            // 8 o don mau blue da to kin 16x16 nam thua cach nhau 32-48px (khong con cham nho nao)
+            for (int c = 0; c < 4; c++)
+            {
+                FillRect(bgra, w, h, 24 + c * 48 - 8, 64 - 8, 16, 16, blue);
+                FillRect(bgra, w, h, 40 + c * 48 - 8, 104 - 8, 16, 16, blue);
+            }
+
+            var opts = new ScanOptions { Tolerance = 7f, DotMode = true, StrictGridLock = true, ShapeFilter = true, PaletteLock = true };
+            var tasks = ColorScanner.ScanPaletteTasks(bgra, w, h, w * 4, new GridRegion(0, 0, w, h), opts);
+            bool ok = tasks.Count == 1 && tasks[0].Palette.Index == 55 && tasks[0].NeedAbs.Count == 6;
+            string detail = string.Join(", ", tasks.Select(t => $"{t.Palette.Name}:{t.NeedAbs.Count}"));
+            return (ok, $"Tasks=[{detail}]");
+        });
+
+        Check("AppSettings legacy v0 migration repairs unsafe fields while v2 preserves custom fields", () =>
+        {
+            string legPath = Path.Combine(Path.GetTempPath(), $"wplace_legacy_{Guid.NewGuid():N}.json");
+            try
+            {
+                File.WriteAllText(legPath, """
+                {
+                  "SpeedPresetIndex": 3,
+                  "Tolerance": 25,
+                  "DelayMs": 28,
+                  "HoldMs": 18,
+                  "DotMode": false,
+                  "PaletteLock": false,
+                  "LiveVerify": false,
+                  "ManualPitch": 7.5
+                }
+                """);
+
+                AppSettings migrated = AppSettings.Load(legPath);
+                bool legOk = migrated.SettingsVersion == AppSettings.CurrentVersion
+                    && migrated.HoldMs <= 14
+                    && migrated.DotMode
+                    && migrated.PaletteLock
+                    && migrated.LiveVerify
+                    && migrated.ManualPitch == 0m
+                    && migrated.Tolerance == 10;
+
+                migrated.DotMode = false;
+                migrated.ManualPitch = 15.5m;
+                migrated.Save(legPath);
+                AppSettings v2Loaded = AppSettings.Load(legPath);
+                bool v2Ok = v2Loaded.SettingsVersion == AppSettings.CurrentVersion
+                    && !v2Loaded.DotMode
+                    && v2Loaded.ManualPitch == 15.5m;
+
+                return (legOk && v2Ok, $"LegOk={legOk}, V2Ok={v2Ok}");
+            }
+            finally
+            {
+                if (File.Exists(legPath)) File.Delete(legPath);
+            }
+        });
+
+        Check("PaletteBarDetector finds Transparent checkerboard tile at slot 63 and rejects solid tiles", () =>
+        {
+            int w = 960, h = 140;
+            byte[] bgra = CreateCanvas(w, h, 245, 247, 250);
+            double x0 = 50.0, stepX = 26.0;
+            int r0Y = 42, r1Y = 68;
+            int sz = 20;
+
+            for (int idx = 0; idx < 63; idx++)
+            {
+                int col = idx % 32;
+                int row = idx / 32;
+                int cx = (int)Math.Round(x0 + col * stepX);
+                int cy = row == 0 ? r0Y : r1Y;
+                FillRect(bgra, w, h, cx - sz / 2, cy - sz / 2, sz, sz, WplacePalette.DefaultColors[idx].Color);
+            }
+
+            // o thu 63 (row=1, col=31): hoa tiet caro trang-xam trong suot
+            int tCx = (int)Math.Round(x0 + 31 * stepX);
+            int tCy = r1Y;
+            for (int dy = -sz / 2; dy < sz / 2; dy++)
+            {
+                for (int dx = -sz / 2; dx < sz / 2; dx++)
+                {
+                    bool darkSq = (((dx + 16) / 3) + ((dy + 16) / 3)) % 2 == 0;
+                    RgbColor sqColor = darkSq ? new RgbColor(190, 190, 190) : new RgbColor(255, 255, 255);
+                    FillRect(bgra, w, h, tCx + dx, tCy + dy, 1, 1, sqColor);
+                }
+            }
+
+            PaletteBarLayout? layout = PaletteBarDetector.DetectInBuffer(bgra, w, h, w * 4);
+            bool foundTrans = layout?.TransparentTileCenter is Point2i tp
+                && Math.Abs(tp.X - tCx) <= 2 && Math.Abs(tp.Y - tCy) <= 2;
+
+            Point2i whitePt = layout!.GetTileCenter(5);
+            Point2i bluePt = layout.GetTileCenter(31);
+            bool rejectWhite = !PaletteBarDetector.VerifyTransparentTileInBox(bgra, w, h, w * 4, whitePt, stepX);
+            bool rejectBlue = !PaletteBarDetector.VerifyTransparentTileInBox(bgra, w, h, w * 4, bluePt, stepX);
+
+            bool ok = foundTrans && rejectWhite && rejectBlue;
+            return (ok, $"Trans={layout.TransparentTileCenter?.ToString() ?? "null"}, RejWhite={rejectWhite}, RejBlue={rejectBlue}");
+        });
+
+        Check("AppSettings & PaletteProfile default paths live under LocalApplicationData\\WplacePainter outside EXE folder", () =>
+        {
+            string appData = AppSettings.GetAppDataDir();
+            string setPath = AppSettings.GetDefaultPath();
+            string palPath = PaletteProfile.GetDefaultPath();
+            string localRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            bool inAppData = string.IsNullOrEmpty(localRoot)
+                || appData.StartsWith(localRoot, StringComparison.OrdinalIgnoreCase);
+            bool outsideExe = !setPath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase)
+                && !palPath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase);
+            bool namesOk = Path.GetFileName(setPath) == "settings.json"
+                && Path.GetFileName(palPath) == "palette_data.json"
+                && setPath.StartsWith(appData, StringComparison.OrdinalIgnoreCase)
+                && palPath.StartsWith(appData, StringComparison.OrdinalIgnoreCase);
+
+            bool ok = inAppData && outsideExe && namesOk;
+            return (ok, $"AppData={appData}");
+        });
+
         Console.WriteLine($"Summary: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
     }

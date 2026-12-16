@@ -291,6 +291,7 @@ public static class ColorScanner
             DotMode = baseOpts.DotMode,
             MinBlobArea = baseOpts.MinBlobArea,
             ManualPitch = baseOpts.ManualPitch,
+            ReferenceDotSize = baseOpts.ReferenceDotSize,
             PathMode = baseOpts.PathMode,
             StrictGridLock = baseOpts.StrictGridLock,
             ShapeFilter = baseOpts.ShapeFilter,
@@ -319,8 +320,9 @@ public static class ColorScanner
                 rawScans.Add((cand.Pal, cand.RawPixels, res));
             });
 
-        // tim co o co ban chung (fundamental consensus pitch) tranh chon nham boi so 2x
+        // tim co o va co cham nho tham chieu chung de cac mau da to kin khong bi nham o don da to thanh cham chua to
         float? consensusPitch = baseOpts.ManualPitch ?? SelectFundamentalConsensusPitch(rawScans);
+        float? consensusDotSize = baseOpts.ReferenceDotSize ?? SelectConsensusDotSize(rawScans, consensusPitch);
 
         LatticeFit jointFit = default;
         if (baseOpts.StrictGridLock && consensusPitch is float cpJoint)
@@ -356,6 +358,7 @@ public static class ColorScanner
                 DotMode = opts.DotMode,
                 MinBlobArea = opts.MinBlobArea,
                 ManualPitch = cp,
+                ReferenceDotSize = consensusDotSize,
                 PathMode = opts.PathMode,
                 StrictGridLock = opts.StrictGridLock,
                 ShapeFilter = opts.ShapeFilter,
@@ -371,6 +374,7 @@ public static class ColorScanner
                 DotMode = opts.DotMode,
                 MinBlobArea = opts.MinBlobArea,
                 ManualPitch = jointFit.Pitch,
+                ReferenceDotSize = consensusDotSize,
                 PathMode = opts.PathMode,
                 StrictGridLock = false,
                 ShapeFilter = opts.ShapeFilter,
@@ -416,6 +420,7 @@ public static class ColorScanner
             }
             else if (lockedOpts is not null &&
                      ((!entry.Res.GridLocked && entry.Res.NeedRel.Count < 4) ||
+                      (consensusDotSize is float cDot && entry.Res.DotSize > cDot * 1.45f) ||
                       Math.Abs(entry.Res.Pitch - lockedOpts.ManualPitch!.Value) > lockedOpts.ManualPitch.Value * 0.06f))
             {
                 finalRes = GridAnalyzer.AnalyzeBuffer(
@@ -453,15 +458,21 @@ public static class ColorScanner
     private static float? SelectFundamentalConsensusPitch(
         ConcurrentBag<(PaletteColor Pal, int RawPixels, ScanResult Res)> rawScans)
     {
-        var pitches = new List<float>();
+        var smallDotPitches = new List<float>();
+        var allPitches = new List<float>();
         foreach (var entry in rawScans)
         {
             if ((entry.Res.GridLocked || entry.Res.NeedRel.Count >= 4) && entry.Res.Pitch >= 4f)
             {
-                pitches.Add(entry.Res.Pitch);
+                allPitches.Add(entry.Res.Pitch);
+                if (entry.Res.DotSize > 0f && entry.Res.DotSize < entry.Res.Pitch * 0.68f)
+                {
+                    smallDotPitches.Add(entry.Res.Pitch);
+                }
             }
         }
 
+        List<float> pitches = smallDotPitches.Count > 0 ? smallDotPitches : allPitches;
         if (pitches.Count == 0) return null;
         pitches.Sort();
 
@@ -496,6 +507,25 @@ public static class ColorScanner
         }
 
         return bestP;
+    }
+
+    private static float? SelectConsensusDotSize(
+        ConcurrentBag<(PaletteColor Pal, int RawPixels, ScanResult Res)> rawScans,
+        float? consensusPitch)
+    {
+        var sizes = new List<float>();
+        foreach (var entry in rawScans)
+        {
+            float p = consensusPitch ?? entry.Res.Pitch;
+            if (entry.Res.NeedRel.Count >= 2 && entry.Res.DotSize > 0f && entry.Res.DotSize < p * 0.68f)
+            {
+                sizes.Add(entry.Res.DotSize);
+            }
+        }
+
+        if (sizes.Count == 0) return null;
+        sizes.Sort();
+        return sizes[sizes.Count / 2];
     }
 
     private static void ResolveCrossColorConflicts(

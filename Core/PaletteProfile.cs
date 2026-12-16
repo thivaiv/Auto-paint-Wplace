@@ -16,11 +16,16 @@ public sealed class PaletteProfile
     public string[] MapBackgroundHex { get; set; } = [];
 
     public static string GetDefaultPath() =>
-        Path.Combine(AppContext.BaseDirectory, "palette_data.json");
+        Path.Combine(AppSettings.GetAppDataDir(), "palette_data.json");
 
     public static PaletteProfile? Load(string? path = null)
     {
         string target = path ?? GetDefaultPath();
+        if (path is null && !File.Exists(target))
+        {
+            string legacy = Path.Combine(AppContext.BaseDirectory, "palette_data.json");
+            if (File.Exists(legacy)) target = legacy;
+        }
         if (!File.Exists(target)) return null;
 
         try
@@ -69,6 +74,11 @@ public sealed class PaletteProfile
         try
         {
             if (File.Exists(target)) File.Delete(target);
+            if (path is null)
+            {
+                string legacy = Path.Combine(AppContext.BaseDirectory, "palette_data.json");
+                if (File.Exists(legacy)) File.Delete(legacy);
+            }
         }
         catch
         {

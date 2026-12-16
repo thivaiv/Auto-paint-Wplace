@@ -9,17 +9,20 @@ public sealed class PaletteBarLayout
     public double StepX { get; }
     public int MatchedTiles { get; }
     public string LayoutKind { get; }
+    public Point2i? TransparentTileCenter { get; }
 
     public PaletteBarLayout(
         IReadOnlyDictionary<int, Point2i> tileCenters,
         double stepX,
         int matchedTiles,
-        string layoutKind = "2x32")
+        string layoutKind = "2x32",
+        Point2i? transparentTileCenter = null)
     {
         TileCenters = tileCenters;
         StepX = stepX;
         MatchedTiles = matchedTiles;
         LayoutKind = layoutKind;
+        TransparentTileCenter = transparentTileCenter;
     }
 
     public bool TryGetTileCenter(int paletteIndex, out Point2i center) =>
@@ -201,7 +204,11 @@ public static class PaletteBarDetector
             translated[kv.Key] = new Point2i(kv.Value.X + captureRegion.X, kv.Value.Y + captureRegion.Y);
         }
 
-        return new PaletteBarLayout(translated, local.StepX, local.MatchedTiles, local.LayoutKind);
+        Point2i? transAbs = local.TransparentTileCenter is Point2i tLoc
+            ? new Point2i(tLoc.X + captureRegion.X, tLoc.Y + captureRegion.Y)
+            : null;
+
+        return new PaletteBarLayout(translated, local.StepX, local.MatchedTiles, local.LayoutKind, transAbs);
     }
 
     public static PaletteBarLayout? DetectInBuffer(byte[] bgra, int width, int height, int stride)
@@ -318,7 +325,12 @@ public static class PaletteBarDetector
                                 centers[idx] = new Point2i(cx, cy);
                             }
 
-                            return new PaletteBarLayout(centers, refStepX, totalMatched, "2x32");
+                            var transCand = new Point2i((int)Math.Round(refX0 + 31 * refStepX), (int)Math.Round(refinedRow1Y));
+                            Point2i? transCenter = VerifyTransparentTileInBox(bgra, width, height, stride, transCand, refStepX)
+                                ? transCand
+                                : null;
+
+                            return new PaletteBarLayout(centers, refStepX, totalMatched, "2x32", transCenter);
                         }
                     }
                 }
@@ -596,7 +608,79 @@ public static class PaletteBarDetector
         }
 
         if (tileCenters.Count < 12) return null;
-        return new PaletteBarLayout(tileCenters, estStepX, tileCenters.Count, "Wrapped");
+
+        Point2i? transCenter = null;
+        if (tileCenters.TryGetValue(62, out Point2i lastSolid))
+        {
+            var candRight = new Point2i((int)Math.Round(lastSolid.X + estStepX), lastSolid.Y);
+            if (VerifyTransparentTileInBox(bgra, width, height, stride, candRight, estStepX))
+            {
+                transCenter = candRight;
+            }
+        }
+
+        return new PaletteBarLayout(tileCenters, estStepX, tileCenters.Count, "Wrapped", transCenter);
+    }
+
+    // xac minh o trong suot (hoa tiet caro trang-xam o cuoi bang mau) de click reset mau trc khi chon mau moi
+    public static bool VerifyTransparentTileOnScreen(Point2i tileAbs, double stepX)
+    {
+        int half = Math.Max(4, (int)Math.Ceiling(stepX * 0.42));
+        var patchRegion = new GridRegion(tileAbs.X - half, tileAbs.Y - half, half * 2 + 1, half * 2 + 1);
+        var (bmp, bgra, stride) = ScreenCapture.CaptureRegion(patchRegion);
+        using (bmp)
+        {
+            var localCenter = new Point2i(patchRegion.Width / 2, patchRegion.Height / 2);
+            return VerifyTransparentTileInBox(bgra, patchRegion.Width, patchRegion.Height, stride, localCenter, stepX);
+        }
+    }
+
+    internal static bool VerifyTransparentTileInBox(
+        byte[] bgra, int width, int height, int stride, Point2i center, double stepX)
+    {
+        int r = Math.Max(3, (int)Math.Round(stepX * 0.32));
+        int x0 = Math.Max(0, center.X - r);
+        int x1 = Math.Min(width - 1, center.X + r);
+        int y0 = Math.Max(0, center.Y - r);
+        int y1 = Math.Min(height - 1, center.Y + r);
+        if (x1 < x0 || y1 < y0) return false;
+
+        int total = 0;
+        int whitePx = 0;
+        int greyPx = 0;
+        int vividPx = 0;
+
+        for (int y = y0; y <= y1; y++)
+        {
+            int rowBase = y * stride;
+            for (int x = x0; x <= x1; x++)
+            {
+                int px = rowBase + x * 4;
+                byte b = bgra[px];
+                byte g = bgra[px + 1];
+                byte rr = bgra[px + 2];
+                int maxC = Math.Max(rr, Math.Max(g, b));
+                int minC = Math.Min(rr, Math.Min(g, b));
+                int chroma = maxC - minC;
+                total++;
+
+                if (chroma > 35)
+                {
+                    vividPx++;
+                }
+                else if (chroma <= 22 && minC >= 228)
+                {
+                    whitePx++;
+                }
+                else if (chroma <= 24 && maxC <= 224 && minC >= 145)
+                {
+                    greyPx++;
+                }
+            }
+        }
+
+        if (total <= 0) return false;
+        return whitePx >= total * 0.18 && greyPx >= total * 0.15 && vividPx <= total * 0.10;
     }
 
     public static bool VerifyTileColorOnScreen(Point2i tileAbs, double stepX, RgbColor expected)

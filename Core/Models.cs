@@ -49,6 +49,7 @@ public sealed class ScanOptions
     public bool DotMode { get; set; } = true;
     public int MinBlobArea { get; set; } = 1;
     public float? ManualPitch { get; set; } = null;
+    public float? ReferenceDotSize { get; set; } = null;
     public PathMode PathMode { get; set; } = PathMode.TileSerpentine;
     public bool StrictGridLock { get; set; } = true;
     public bool ShapeFilter { get; set; } = true;
@@ -84,6 +85,7 @@ public sealed class ClickConfig
     public bool MouseHijackStop { get; set; } = true;
     public int MouseHijackThresholdPx { get; set; } = 65;
     public bool AutoPickPaletteColor { get; set; } = true;
+    public bool LowSpecSafeMode { get; set; } = false;
 }
 
 // ho so nhip tay cho che do lia chuot muot
@@ -97,7 +99,7 @@ public sealed class RhythmProfile
     public double GlideMs { get; set; } = 14.0;
 
     private static string GetProfilePath() =>
-        Path.Combine(AppContext.BaseDirectory, "rhythm_profile.json");
+        Path.Combine(AppSettings.GetAppDataDir(), "rhythm_profile.json");
 
     public static RhythmProfile Load()
     {
@@ -120,10 +122,16 @@ public sealed class RhythmProfile
 
     public void Save()
     {
+        string path = GetProfilePath();
         try
         {
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
             string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(GetProfilePath(), json);
+            File.WriteAllText(path, json);
         }
         catch
         {

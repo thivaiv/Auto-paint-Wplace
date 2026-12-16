@@ -279,6 +279,7 @@ public static class ClickEngine
                 double freqMs = Stopwatch.Frequency / 1000.0;
                 int prevPassDots = int.MaxValue;
                 float? lockedMultiPitch = scanOpts.ManualPitch;
+                float? lockedMultiDotSize = scanOpts.ReferenceDotSize;
 
                 if (config.PrepDelayMs > 0)
                 {
@@ -339,13 +340,14 @@ public static class ClickEngine
                             ? "Đang quét toàn bộ các màu cần tô trong vùng..."
                             : $"Đang quét bù đa màu lượt {pass + 1}..."));
 
-                    ScanOptions passOpts = pass > 0 && scanOpts.ManualPitch is null && lockedMultiPitch is > 0
+                    ScanOptions passOpts = pass > 0 && ((scanOpts.ManualPitch is null && lockedMultiPitch is > 0) || (scanOpts.ReferenceDotSize is null && lockedMultiDotSize is > 0))
                         ? new ScanOptions
                         {
                             Tolerance = scanOpts.Tolerance,
                             DotMode = scanOpts.DotMode,
                             MinBlobArea = scanOpts.MinBlobArea,
-                            ManualPitch = lockedMultiPitch,
+                            ManualPitch = scanOpts.ManualPitch ?? lockedMultiPitch,
+                            ReferenceDotSize = scanOpts.ReferenceDotSize ?? lockedMultiDotSize,
                             PathMode = scanOpts.PathMode,
                             StrictGridLock = scanOpts.StrictGridLock,
                             ShapeFilter = scanOpts.ShapeFilter,
@@ -366,13 +368,24 @@ public static class ClickEngine
                         break;
                     }
 
-                    // luu lai co o chuan tu luot dau de cac luot quet bu it diem khong bi lech pitch
-                    if (pass == 0 && lockedMultiPitch is null)
+                    // luu lai co o va co cham nho chuan tu luot dau de cac luot quet bu it diem khong bi lech pitch hoac bat nham o da to
+                    if (pass == 0)
                     {
-                        var pitchSamples = tasks.Where(t => t.Pitch >= 4f).Select(t => t.Pitch).OrderBy(p => p).ToList();
-                        if (pitchSamples.Count > 0)
+                        if (lockedMultiPitch is null)
                         {
-                            lockedMultiPitch = pitchSamples[pitchSamples.Count / 2];
+                            var pitchSamples = tasks.Where(t => t.Pitch >= 4f).Select(t => t.Pitch).OrderBy(p => p).ToList();
+                            if (pitchSamples.Count > 0)
+                            {
+                                lockedMultiPitch = pitchSamples[pitchSamples.Count / 2];
+                            }
+                        }
+                        if (lockedMultiDotSize is null)
+                        {
+                            var dotSamples = tasks.Where(t => t.DotSize > 0f && t.Pitch >= 4f && t.DotSize < t.Pitch * 0.68f).Select(t => t.DotSize).OrderBy(d => d).ToList();
+                            if (dotSamples.Count > 0)
+                            {
+                                lockedMultiDotSize = dotSamples[dotSamples.Count / 2];
+                            }
                         }
                     }
 
@@ -556,9 +569,9 @@ public static class ClickEngine
                 pt.X, pt.Y, profile, 14.0,
                 Math.Clamp(config.HoldMs, 18, 45), 10, 1.5, rng, shouldAbort,
                 checkMouseHijack: false, config.MouseHijackThresholdPx,
-                out _, out _)
+                out _, out _, postReleaseMs: 16, maxHoldCapMs: 45)
             : Win32Native.MoveAndClick(
-                pt.X, pt.Y, 10, Math.Clamp(config.HoldMs, 18, 45), shouldAbort);
+                pt.X, pt.Y, 10, Math.Clamp(config.HoldMs, 18, 45), shouldAbort, postReleaseMs: 16);
 
         if (!ok)
         {
@@ -630,6 +643,21 @@ public static class ClickEngine
         {
             errorReason = $"Không xác minh được ô màu {pal.Name} trong menu Paint — hãy đảm bảo bảng màu không bị che!";
             return false;
+        }
+
+        // bam vao o trong suot truoc roi moi chon mau muc tieu de tranh web tu keo camera khi bam lai mau dang chon
+        if (layout.TransparentTileCenter is Point2i transPt &&
+            PaletteBarDetector.VerifyTransparentTileOnScreen(transPt, layout.StepX))
+        {
+            if (!ClickUiPoint(
+                transPt, config, profile, rng, shouldAbort,
+                80, 140, 75,
+                "Đã dừng trong lúc chọn ô trong suốt.",
+                "Đã dừng sau khi chọn ô trong suốt.",
+                out errorReason))
+            {
+                return false;
+            }
         }
 
         return ClickUiPoint(
@@ -717,9 +745,7 @@ public static class ClickEngine
         }
 
         double maxSafeJitter = Math.Min(Math.Max(0.0, pitch * 0.20), Math.Max(0.0, dotSize * 0.35));
-        float liveTol = isCleanupPass
-            ? (tolerance <= 2f ? Math.Max(3.2f, tolerance + 1.8f) : Math.Max(tolerance + 12f, config.LiveVerifyTolerance + 4f))
-            : (tolerance <= 2f ? Math.Max(1.5f, tolerance + 1f) : Math.Max(tolerance + 8f, config.LiveVerifyTolerance));
+        float liveTol = ComputeLiveVerifyTolerance(tolerance, config.LiveVerifyTolerance, isCleanupPass);
         float strictRingTol = tolerance <= 0f ? 0.5f : tolerance;
         var (canLiveRingCheck, ringOff) = ComputeLiveRingConfig(pitch, dotSize, dotMode);
         int patchRadius = canLiveRingCheck ? Math.Max(1, ringOff) : 1;
@@ -791,9 +817,9 @@ public static class ClickEngine
                     skippedLive++;
                     totalClickedOrSkipped++;
                     ReportBatchIfDue(ref lastUiTick, freqMs, totalClickedOrSkipped, totalPlanned, skippedLive, statusMsgFn, onProgress);
-                    if (consecutiveMisses >= 12)
+                    if (consecutiveMisses >= 6)
                     {
-                        abortReason = "Phát hiện map bị lệch / đổi tab (12 ô liên tiếp sai màu) -> Tự dừng an toàn!";
+                        abortReason = "Phát hiện map bị lệch / đổi màu (6 ô liên tiếp sai màu) -> Tự dừng an toàn!";
                         return false;
                     }
                     continue;
@@ -805,16 +831,20 @@ public static class ClickEngine
             }
 
             bool clickOk;
+            var (baseSettle, effHold, postReleaseMs) = ComputeAntiDragTimings(
+                config.DelayMs, config.HoldMs, config.PreClickSettleMs, config.LowSpecSafeMode);
+            int maxHoldCap = (config.LowSpecSafeMode || config.DelayMs <= 35) ? 16 : 120;
             // click dau tien cua moi mau doi cho hover canvas on dinh hon sau khi nhay tu menu paint len
-            int effSettle = i == 0 ? Math.Max(26, config.PreClickSettleMs) : config.PreClickSettleMs;
+            int effSettle = i == 0 ? Math.Max(26, baseSettle) : baseSettle;
             if (config.HumanMode)
             {
                 clickOk = SmoothBezierClick(
                     target.X, target.Y, profile, rhythm.GlideMs,
-                    config.HoldMs, effSettle,
+                    effHold, effSettle,
                     maxSafeJitter, rng, shouldAbort,
                     config.MouseHijackStop, config.MouseHijackThresholdPx,
-                    out bool bezierHijacked, out Point2i placedPos);
+                    out bool bezierHijacked, out Point2i placedPos,
+                    postReleaseMs, maxHoldCap);
                 lastPlacedCursor = placedPos;
                 if (!clickOk)
                 {
@@ -836,7 +866,8 @@ public static class ClickEngine
                     distToNext = Math.Sqrt(dxn * dxn + dyn * dyn);
                 }
 
-                double waitMs = rhythm.NextWaitMs(config.DelayMs, distToNext, pitch, rng, out _);
+                double rawWait = rhythm.NextWaitMs(config.DelayMs, distToNext, pitch, rng, out _);
+                double waitMs = Math.Max(config.LowSpecSafeMode ? 10.0 : 4.0, rawWait - postReleaseMs);
                 if (!Win32Native.PreciseWait(waitMs, () => CheckAbortWithHijack(lastPlacedCursor)))
                 {
                     abortReason = mouseHijacked
@@ -849,9 +880,9 @@ public static class ClickEngine
             {
                 int cx = target.X;
                 int cy = target.Y;
-                int hold = config.HoldMs;
+                int hold = effHold;
                 int settle = effSettle;
-                double delay = config.DelayMs;
+                double rawDelay = config.DelayMs;
 
                 if (config.RandomizeClassic)
                 {
@@ -861,12 +892,13 @@ public static class ClickEngine
                         cx += rng.Next(-j, j + 1);
                         cy += rng.Next(-j, j + 1);
                     }
-                    hold = Math.Clamp((int)Math.Round(NextGaussian(rng, config.HoldMs, Math.Max(2.0, config.HoldMs * 0.22))), 8, 180);
-                    settle = Math.Max(3, effSettle + rng.Next(-2, 3));
-                    delay = Math.Clamp(NextGaussian(rng, config.DelayMs, Math.Max(4.0, config.DelayMs * 0.25)), 4.0, 5000.0);
+                    int classicCap = (config.LowSpecSafeMode || config.DelayMs <= 35) ? 16 : 180;
+                    hold = Math.Clamp((int)Math.Round(NextGaussian(rng, effHold, Math.Max(2.0, effHold * 0.22))), 8, classicCap);
+                    settle = Math.Max(config.LowSpecSafeMode ? 12 : 6, effSettle + rng.Next(-2, 3));
+                    rawDelay = Math.Clamp(NextGaussian(rng, config.DelayMs, Math.Max(4.0, config.DelayMs * 0.25)), 4.0, 5000.0);
                 }
 
-                clickOk = Win32Native.MoveAndClick(cx, cy, settle, hold, shouldAbort);
+                clickOk = Win32Native.MoveAndClick(cx, cy, settle, hold, shouldAbort, postReleaseMs);
                 lastPlacedCursor = new Point2i(cx, cy);
                 if (!clickOk)
                 {
@@ -877,6 +909,7 @@ public static class ClickEngine
                 lastClickedPos = lastPlacedCursor;
                 lastClickTick = Stopwatch.GetTimestamp();
 
+                double delay = Math.Max(config.LowSpecSafeMode ? 10.0 : 4.0, rawDelay - postReleaseMs);
                 if (!Win32Native.PreciseWait(delay, () => CheckAbortWithHijack(lastPlacedCursor)))
                 {
                     abortReason = mouseHijacked
@@ -940,6 +973,18 @@ public static class ClickEngine
         return (maxSafeCellOff >= minSafeRingOff, minSafeRingOff);
     }
 
+    // tinh nguong live verify chat che theo tolerance quet de khong de chom nham len mau hang xom
+    internal static float ComputeLiveVerifyTolerance(float scanTolerance, float configuredLiveTol, bool isCleanupPass)
+    {
+        if (scanTolerance <= 2f)
+        {
+            return isCleanupPass ? Math.Max(2.6f, scanTolerance + 1.4f) : Math.Max(1.5f, scanTolerance + 0.9f);
+        }
+
+        float ceiling = Math.Clamp(configuredLiveTol, 7.5f, 13.5f);
+        return Math.Clamp(scanTolerance + (isCleanupPass ? 4.5f : 3.5f), 7.5f, ceiling);
+    }
+
     // kiem tra dong thoi tam cham 3x3 va vong 8 diem ngoai cham tren cung 1 buffer patch
     internal static (float CenterMinDe, bool AlreadyPainted) EvaluateLivePatch(
         byte[] bgra, int size, int stride, int ringOff, bool checkRing,
@@ -968,7 +1013,7 @@ public static class ClickEngine
                 if (hasExcludes)
                 {
                     float dE = ColorMath.MinDeltaE(rgb, excludes!);
-                    if (dE <= dT * 1.08f)
+                    if (dE <= dT * 1.15f)
                     {
                         dT = 999f;
                     }
@@ -995,7 +1040,7 @@ public static class ClickEngine
                 if (hasExcludes)
                 {
                     float dE = ColorMath.MinDeltaE(rgb, excludes!);
-                    if (dE <= dT * 1.08f) continue;
+                    if (dE <= dT * 1.15f) continue;
                 }
                 matched++;
             }
@@ -1196,12 +1241,32 @@ public static class ClickEngine
         return dx * dx + dy * dy > thresh * thresh;
     }
 
+    // tinh thoi gian settle + giu chuot + dung yen sau nha chuot de tranh map pan nham tren laptop yeu
+    internal static (int SettleMs, int HoldMs, int PostReleaseMs) ComputeAntiDragTimings(
+        int delayMs, int holdMs, int preSettleMs, bool lowSpecSafeMode)
+    {
+        if (lowSpecSafeMode)
+        {
+            return (
+                Math.Max(14, preSettleMs),
+                Math.Clamp(holdMs, 8, 16),
+                28);
+        }
+
+        bool fastSpeed = delayMs <= 35;
+        return (
+            Math.Max(8, preSettleMs),
+            fastSpeed ? Math.Clamp(holdMs, 8, 16) : Math.Clamp(holdMs, 10, 120),
+            fastSpeed ? 18 : 14);
+    }
+
     private static bool SmoothBezierClick(
         int targetX, int targetY, RhythmProfile profile, double baseGlideMs,
         int baseHoldMs, int preSettleMs, double maxSafeJitter,
         Random rng, Func<bool> shouldAbort,
         bool checkMouseHijack, int hijackThresholdPx,
-        out bool wasHijacked, out Point2i placedPos)
+        out bool wasHijacked, out Point2i placedPos,
+        int postReleaseMs = 14, int maxHoldCapMs = 120)
     {
         wasHijacked = false;
         Point2i start = Win32Native.GetCursorPosPoint();
@@ -1261,9 +1326,9 @@ public static class ClickEngine
             }
         }
 
-        int settle = Math.Max(3, preSettleMs + rng.Next(-2, 3));
-        int holdMs = SampleHumanHoldMs(baseHoldMs, rng);
-        return Win32Native.MoveAndClick(ex, ey, settle, holdMs, shouldAbort);
+        int settle = Math.Max(8, preSettleMs + rng.Next(-2, 3));
+        int holdMs = Math.Clamp(SampleHumanHoldMs(baseHoldMs, rng), 8, Math.Max(10, maxHoldCapMs));
+        return Win32Native.MoveAndClick(ex, ey, settle, holdMs, shouldAbort, postReleaseMs);
     }
 
     private static double NextGaussian(Random rng, double mean, double stdDev)

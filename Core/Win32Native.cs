@@ -21,6 +21,7 @@ public static class Win32Native
     public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
     public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
 
+    public const int VK_LBUTTON = 0x01;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_F2 = 0x71;
     public const int VK_F6 = 0x75;
@@ -305,16 +306,29 @@ public static class Win32Native
         }
     }
 
-    // di chuyen, cho on dinh frame trinh duyet roi nhan giu chuot trai
-    public static bool MoveAndClick(int x, int y, int settleMs, int holdMs, Func<bool> shouldAbort)
+    // di chuyen, cho on dinh frame trinh duyet roi nhan giu + giu yen sau khi nha chuot de tranh keo lech map
+    public static bool MoveAndClick(int x, int y, int settleMs, int holdMs, Func<bool> shouldAbort, int postReleaseMs = 14)
     {
         SendMouseMoveAbsolute(x, y);
-        if (!PreciseWait(Math.Max(5, settleMs), shouldAbort)) return false;
+        if (!PreciseWait(Math.Max(6, settleMs), shouldAbort)) return false;
 
         SendMouseDown();
-        bool ok = PreciseWait(Math.Max(10, holdMs), shouldAbort);
+        bool ok = PreciseWait(Math.Clamp(holdMs, 8, 120), shouldAbort);
         // luon nha chuot du bi dung giua chung de tranh ket phim
         SendMouseUp();
-        return ok;
+        if (!ok) return false;
+
+        // giu con tro dung yen cho trinh duyet xu ly xong pointerup truoc khi di tiep
+        if (!PreciseWait(Math.Max(12, postReleaseMs), shouldAbort)) return false;
+
+        if (IsKeyDown(VK_LBUTTON))
+        {
+            SendMouseUp();
+            for (int k = 0; k < 10 && IsKeyDown(VK_LBUTTON); k++)
+            {
+                if (!PreciseWait(2, shouldAbort)) return false;
+            }
+        }
+        return true;
     }
 }

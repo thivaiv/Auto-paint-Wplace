@@ -13,4 +13,8 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\pokobe_avatar.png" LogicalName="WplacePainter.Assets.pokobe_avatar.png" />
+  </ItemGroup>
+
 </Project>

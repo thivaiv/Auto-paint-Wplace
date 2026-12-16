@@ -5,6 +5,9 @@ namespace WplacePainter.Core;
 // luu va khoi phuc cau hinh nguoi dung vao file settings.json
 public sealed class AppSettings
 {
+    public const int CurrentVersion = 2;
+
+    public int SettingsVersion { get; set; } = 0;
     public int SpeedPresetIndex { get; set; } = 0;
     public int Tolerance { get; set; } = 7;
     public int MaxClicks { get; set; } = 0;
@@ -26,9 +29,20 @@ public sealed class AppSettings
     public bool MouseHijackStop { get; set; } = true;
     public bool ShowMiniHud { get; set; } = true;
     public bool AutoPickPaletteColor { get; set; } = true;
+    public bool LowSpecSafeMode { get; set; } = false;
+
+    public static string GetAppDataDir()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(local))
+        {
+            return AppContext.BaseDirectory;
+        }
+        return Path.Combine(local, "WplacePainter");
+    }
 
     public static string GetDefaultPath() =>
-        Path.Combine(AppContext.BaseDirectory, "settings.json");
+        Path.Combine(GetAppDataDir(), "settings.json");
 
     public static AppSettings Load(string? path = null)
     {
@@ -41,17 +55,40 @@ public sealed class AppSettings
         try
         {
             string json = File.ReadAllText(target);
-            return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+            AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(json);
+            if (loaded is null)
+            {
+                return new AppSettings { SettingsVersion = CurrentVersion };
+            }
+
+            if (loaded.SettingsVersion < CurrentVersion)
+            {
+                // di tru settings cu truoc ban va ve trang thai an toan chong sang/keo lech
+                if (loaded.SpeedPresetIndex >= 3)
+                {
+                    loaded.HoldMs = Math.Min(loaded.HoldMs, 14);
+                }
+                loaded.DotMode = true;
+                loaded.PaletteLock = true;
+                loaded.LiveVerify = true;
+                loaded.ManualPitch = 0m;
+                loaded.Tolerance = Math.Clamp(loaded.Tolerance, 4, 10);
+                loaded.SettingsVersion = CurrentVersion;
+                loaded.Save(target);
+            }
+
+            return loaded;
         }
         catch
         {
-            return new AppSettings();
+            return new AppSettings { SettingsVersion = CurrentVersion };
         }
     }
 
     public void Save(string? path = null)
     {
         string target = path ?? GetDefaultPath();
+        SettingsVersion = CurrentVersion;
         try
         {
             string? dir = Path.GetDirectoryName(target);

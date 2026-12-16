@@ -21,15 +21,16 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
 5. **An toàn & Tiện dụng (`MiniHudForm.cs`, `AppSettings.cs`):**
    - **Mouse-Hijack Failsafe**: Tự động dừng ngay nếu bạn giật chuột ra xa vị trí app vừa đặt (`> 65 px`).
    - **Mini HUD xuyên chuột**: Thanh trạng thái nhỏ gọn, tự né sang góc màn hình ko đè lên vùng vẽ khi ẩn cửa sổ chính, tự ẩn trước khi quét bù để ko lọt vào ảnh chụp.
-   - Tự động lưu/khôi phục toàn bộ thông số người dùng vào `settings.json` và hỗ trợ `PerMonitorV2` đa màn hình.
+   - Tự động lưu/khôi phục toàn bộ thông số người dùng vào `%LOCALAPPDATA%\WplacePainter\` (ko tạo file rác cạnh file `.exe`) và hỗ trợ `PerMonitorV2` đa màn hình.
 
 ## 2. Cấu trúc thư mục
 
 - [WplacePainter.csproj](WplacePainter.csproj): Cấu hình project .NET 10 WinForms (`net10.0-windows`, `x64`, ko dùng thư viện ngoài).
 - [Program.cs](Program.cs): Điểm khởi chạy app và chế độ chạy bộ kiểm thử `--selftest`.
-- [Run.bat](Run.bat): Script build bản Release và mở app nhanh bằng 1 click chuột.
+- [Run.bat](Run.bat) & [scripts/Bootstrap.ps1](scripts/Bootstrap.ps1): Script tự kiểm tra môi trường, tự tải `.NET 10 SDK` + `Windows Desktop Runtime` (ko cần quyền Admin) nếu máy thiếu, rồi build bản Release và mở app chỉ với 1 click chuột.
+- [Build-Exe.bat](Build-Exe.bat): Đóng gói 1 file `publish\WplacePainter.exe` chạy độc lập (Windows x64 self-contained, ko cần cài sẵn `.NET` trên máy nhận) để chia sẻ qua Google Drive / GitHub Releases.
 - **Core/**:
-  - [Core/AppSettings.cs](Core/AppSettings.cs): Lưu/khôi phục cấu hình người dùng ra `settings.json`.
+  - [Core/AppSettings.cs](Core/AppSettings.cs): Lưu/khôi phục cấu hình người dùng gọn trong `%LOCALAPPDATA%\WplacePainter\settings.json`.
   - [Core/ClickEngine.cs](Core/ClickEngine.cs): Vòng lặp click đa luồng, `HumanRhythmController`, Bezier click, Live Verify, Mouse-Hijack Failsafe và tự quét bù.
   - [Core/ColorMath.cs](Core/ColorMath.cs): Bảng tra LUT sRGB/Lab, CIELAB `DeltaE` và công thức **CIEDE2000**.
   - [Core/ColorScanner.cs](Core/ColorScanner.cs): Bộ soi toàn bộ bảng 63 màu còn chấm chưa tô trong vùng quét.
@@ -39,10 +40,10 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
   - [Core/PathOptimizer.cs](Core/PathOptimizer.cs): Sắp xếp lộ trình click (Zic-zac theo cụm, Zic-zac toàn hàng Serpentine, Gần nhất + 2-opt, và Nhánh liền kề tự nhiên Branch + Tô bù).
   - [Core/RegionGeometry.cs](Core/RegionGeometry.cs): Hỗ trợ chọn vùng Chữ nhật, Khoanh tự do (Lasso) và Đa giác (Polygon) lọc tâm sau khi tách khối giữ nguyên độ chuẩn lưới.
   - [Core/ScreenCapture.cs](Core/ScreenCapture.cs): Chụp màn hình và lấy màu pixel tốc độ cao qua Win32 `BitBlt`.
-  - [Core/SelfTest.cs](Core/SelfTest.cs): Bộ 38 test tự động kiểm tra thuật toán và các ca thực tế.
+  - [Core/SelfTest.cs](Core/SelfTest.cs): Bộ 57 test tự động kiểm tra thuật toán và các ca thực tế.
   - [Core/Win32Native.cs](Core/Win32Native.cs): Các hàm Win32 P/Invoke (`SendInput`, `BitBlt`, `RegisterHotKey`, `DwmFlush`, `timeBeginPeriod`).
   - [Core/WplacePalette.cs](Core/WplacePalette.cs): Bảng 63 màu đặc chính thức của Wplace và bộ lọc Voronoi tự động né màu gần.
-  - [Core/PaletteProfile.cs](Core/PaletteProfile.cs) & [Core/PaletteCalibrator.cs](Core/PaletteCalibrator.cs): Bộ học & lưu bảng 63 màu thực tế theo từng màn hình vào `palette_data.json` (tự nhận diện 1-click hoặc khoanh khung) để xử lý triệt để lệch màu Night Light / ICC / GPU giữa các máy khác nhau.
+  - [Core/PaletteProfile.cs](Core/PaletteProfile.cs) & [Core/PaletteCalibrator.cs](Core/PaletteCalibrator.cs): Bộ học & lưu bảng 63 màu thực tế theo từng màn hình vào `%LOCALAPPDATA%\WplacePainter\palette_data.json` (tự nhận diện 1-click hoặc khoanh khung) để xử lý triệt để lệch màu Night Light / ICC / GPU giữa các máy khác nhau.
   - [Core/PaletteBarDetector.cs](Core/PaletteBarDetector.cs): Tự động tìm bảng 63 màu đang mở trên trình duyệt (hỗ trợ cả 2×32 chuẩn lẫn tự do khi menu xuống dòng 4×16, 3×22 hoặc lọc màu) và click chọn đúng màu trước khi chấm.
   - Tự động **Tự tô đa màu**: 1 click quét toàn bộ các màu còn sót trong vùng, tự pick từng màu trên menu và tô tuần tự theo nhịp Human + Live Verify + quét bù.
 - **UI/**:
@@ -57,8 +58,14 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
 
 ## 3. Cách chạy & Tự kiểm tra
 
-- **Yêu cầu:** Windows 10/11 (x64) và [.NET 10 SDK](https://dotnet.microsoft.com/).
-- **Chạy trực tiếp:** Mở file [Run.bat](Run.bat) hoặc chạy trong terminal:
+- **Yêu cầu:** Windows 10/11 (x64). Ko cần cài sẵn thủ công — chỉ cần mở [Run.bat](Run.bat) là [scripts/Bootstrap.ps1](scripts/Bootstrap.ps1) sẽ tự check và tải về `.NET 10 SDK` + `Windows Desktop Runtime 10` (cài gọn vào `%LOCALAPPDATA%\Microsoft\dotnet`, ko cần quyền Admin, hỗ trợ fallback qua `winget`), đóng bản app cũ nếu đang mở, build Release rồi chạy luôn.
+- **Tùy chọn nhanh qua [Run.bat](Run.bat):**
+  - `Run.bat --check`: Chỉ kiểm tra môi trường `.NET 10` (tự tải nếu thiếu), chưa build.
+  - `Run.bat --no-launch`: Tự kiểm tra/tải môi trường + build Release xong dừng, ko mở cửa sổ app.
+  - `Run.bat --selftest`: Tự kiểm tra/tải môi trường + build Release + chạy bộ 57 test tự động (`SelfTest`).
+- **Đóng gói 1 file `.exe` độc lập để gửi cho bạn bè (ko cần cài `.NET` trên máy nhận):**
+  Mở [Build-Exe.bat](Build-Exe.bat) để xuất ra duy nhất 1 file tại `publish\WplacePainter.exe` (ko bị obfuscate, mang thẳng lên Google Drive hoặc gửi qua Zalo là chạy ngay).
+- **Chạy thủ công nếu máy đã có [.NET 10 SDK](https://dotnet.microsoft.com/):**
   ```powershell
   dotnet run -c Release
   ```
@@ -66,7 +73,7 @@ Phiên bản C# WinForms tối ưu cho Windows, giữ nguyên mã nguồn mở �
   ```powershell
   dotnet build -c Release
   ```
-- **Chạy bộ 38 test tự động (`SelfTest`):**
+- **Chạy bộ 57 test tự động (`SelfTest`):**
   ```powershell
   dotnet run -c Release -- --selftest
   ```
